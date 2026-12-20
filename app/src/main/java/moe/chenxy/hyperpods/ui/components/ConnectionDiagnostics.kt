@@ -342,6 +342,11 @@ internal fun headGestureStatus(state: String?): Int = when (state) {
     "unsupported" -> R.string.head_gestures_unsupported
     "unavailable" -> R.string.head_gestures_unavailable
     "waiting" -> R.string.head_gestures_waiting
+    "preview" -> R.string.head_gestures_preview
+    "in_call" -> R.string.head_gestures_in_call
+    "media_confirm" -> R.string.head_gestures_media_confirm
+    "media_failed" -> R.string.head_gestures_media_failed
+    "screen_off" -> R.string.head_gestures_screen_off
     "not_worn" -> R.string.head_gestures_not_worn
     "tracking" -> R.string.head_gestures_tracking
     "starting" -> R.string.head_gestures_starting

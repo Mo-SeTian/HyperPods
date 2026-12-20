@@ -30,9 +30,9 @@ object PodsSettings {
     val optimistic = setOf(Key.PERSONLIZED_VOLUME, Key.CONVERSATION_AWARENESS, Key.SLEEP_DETECTION,
         Key.MICROPHONE_MODE, Key.LISTENING_MODE_BYTE, Key.CHIME_VOLUME,
         Key.ADJUST_VOLUME_BY_SWIPER, Key.SINGLE_POD_ANC, Key.ALLOW_OFF_OPTION, Key.ADAPTIVE_AUDIO_LEVEL)
-    // Older firmware may not report this newer option. It must not block battery,
-    // the settings page or the existing initial-status recovery loop.
-    val optionalReports = setOf(Key.SLEEP_DETECTION)
+    // Some firmware never reports these newer options. They must not block
+    // battery, the settings page or the existing initial-status recovery loop.
+    val optionalReports = setOf(Key.SLEEP_DETECTION, Key.ALLOW_OFF_OPTION)
 
     fun keyFor(identifier: Byte): String? = identifiers.entries.find { it.value.value == identifier }?.key
 
@@ -50,14 +50,21 @@ object PodsSettings {
     fun supports(key: String, model: AirPodsBase?): Boolean {
         model ?: return false
         return when (key) {
-            NOISE_MODE, Key.LISTENING_MODE_BYTE, Key.SINGLE_POD_ANC -> Capability.LISTENING_MODE in model.capabilities
+            NOISE_MODE, Key.LISTENING_MODE_BYTE -> Capability.LISTENING_MODE in model.capabilities
+            // A single-body headset has no second earbud to keep noise cancellation on.
+            Key.SINGLE_POD_ANC -> Capability.LISTENING_MODE in model.capabilities && !model.isOverEar
             Key.PERSONLIZED_VOLUME -> Capability.ADAPTIVE_VOLUME in model.capabilities
             Key.CONVERSATION_AWARENESS -> Capability.CONVERSATION_AWARENESS in model.capabilities
             Key.SLEEP_DETECTION -> Capability.SLEEP_DETECTION in model.capabilities
             Key.ADAPTIVE_AUDIO_LEVEL -> Capability.ADAPTIVE_AUDIO in model.capabilities
             Key.ADJUST_VOLUME_BY_SWIPER -> Capability.SWIPE_FOR_VOLUME in model.capabilities
-            Key.ALLOW_OFF_OPTION -> Capability.LOUD_SOUND_REDUCTION in model.capabilities
-            Key.MICROPHONE_MODE -> true
+            // Over-ear headsets support the Off setting but do not have the
+            // loud-sound-reduction capability that used to gate it.
+            Key.ALLOW_OFF_OPTION -> Capability.LISTENING_MODE in model.capabilities &&
+                (Capability.LOUD_SOUND_REDUCTION in model.capabilities || model.isOverEar)
+            // PodTide's A3454 profile has no microphone-side setting; headset
+            // reports would not contain it and the write would be ignored.
+            Key.MICROPHONE_MODE -> !model.isOverEar
             Key.PRESS_SPEED, Key.HOLD_DURATION -> model !is AirPods && model !is AirPods2
             Key.SWIPE_SPEED -> Capability.SWIPE_FOR_VOLUME in model.capabilities
             Key.CHIME_VOLUME -> true
@@ -67,12 +74,17 @@ object PodsSettings {
     }
 
     fun allowedNoiseModes(model: AirPodsBase?, values: Map<String, Int>): Set<Int> {
-        if (!supports(NOISE_MODE, model)) return emptySet()
+        val actual = model ?: return emptySet()
+        if (!supports(NOISE_MODE, actual)) return emptySet()
+        val allowOff = values[Key.ALLOW_OFF_OPTION]
         return buildSet {
-            if (Capability.LOUD_SOUND_REDUCTION !in model!!.capabilities || values[Key.ALLOW_OFF_OPTION] == 1) add(1)
+            // Over-ear headsets support Off even when older firmware omits the
+            // permission report. An explicit disabled report still wins.
+            if (!supports(Key.ALLOW_OFF_OPTION, actual) || allowOff == 1 ||
+                actual.isOverEar && allowOff == null) add(1)
             add(2)
             add(3)
-            if (Capability.ADAPTIVE_AUDIO in model.capabilities) add(4)
+            if (Capability.ADAPTIVE_AUDIO in actual.capabilities) add(4)
         }
     }
 

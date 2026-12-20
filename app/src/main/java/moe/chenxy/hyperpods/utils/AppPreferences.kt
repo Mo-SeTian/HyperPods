@@ -31,6 +31,10 @@ object AppPreferences {
         val lowBattery: LowBatterySettings = LowBatterySettings(),
         val headGestures: Boolean = false,
         val conversationPauseMedia: Boolean = false,
+        val headGestureMedia: Boolean = false,
+        val headGestureMediaScreenOffPause: Boolean = false,
+        val headGestureNod: Int = 0,
+        val headGestureShake: Int = 1,
     ) {
         fun encode(): String = JSONObject(mapOf(
             Key.EAR_DETECTION to earDetection,
@@ -38,6 +42,10 @@ object AppPreferences {
             Key.CONVERSATION_PHONE_VOLUME to conversationVolume,
             Key.CONVERSATION_PAUSE_MEDIA to conversationPauseMedia,
             Key.HEAD_GESTURES to headGestures,
+            Key.HEAD_GESTURE_MEDIA to headGestureMedia,
+            Key.HEAD_GESTURE_MEDIA_SCREEN_OFF_PAUSE to headGestureMediaScreenOffPause,
+            Key.HEAD_GESTURE_NOD to headGestureNod,
+            Key.HEAD_GESTURE_SHAKE to headGestureShake,
             Key.LOW_BATTERY_EARS to lowBattery.earsEnabled,
             Key.LOW_BATTERY_EARS_THRESHOLD to lowBattery.earsThreshold,
             Key.LOW_BATTERY_CASE to lowBattery.caseEnabled,
@@ -55,6 +63,9 @@ object AppPreferences {
                 json.get(Key.LOW_BATTERY_CASE) as Boolean,
                 json.get(Key.LOW_BATTERY_CASE_THRESHOLD) as Int,
             )
+            val nod = if (json.has(Key.HEAD_GESTURE_NOD)) json.get(Key.HEAD_GESTURE_NOD) as Int else 0
+            val shake = if (json.has(Key.HEAD_GESTURE_SHAKE)) json.get(Key.HEAD_GESTURE_SHAKE) as Int else 1
+            if (nod !in 0..4 || shake !in 0..4) return null
             if (!battery.valid) null else Snapshot(
                 json.get(Key.EAR_DETECTION) as Boolean,
                 json.get(Key.EAR_DETECTION_SWITCH_SPEAKER) as Boolean,
@@ -63,6 +74,11 @@ object AppPreferences {
                 // Missing only in pre-gesture private files. Do not reset any old policy.
                 if (json.has(Key.HEAD_GESTURES)) json.get(Key.HEAD_GESTURES) as Boolean else false,
                 if (json.has(Key.CONVERSATION_PAUSE_MEDIA)) json.get(Key.CONVERSATION_PAUSE_MEDIA) as Boolean else false,
+                if (json.has(Key.HEAD_GESTURE_MEDIA)) json.get(Key.HEAD_GESTURE_MEDIA) as Boolean else false,
+                if (json.has(Key.HEAD_GESTURE_MEDIA_SCREEN_OFF_PAUSE))
+                    json.get(Key.HEAD_GESTURE_MEDIA_SCREEN_OFF_PAUSE) as Boolean else false,
+                nod,
+                shake,
             )
         } catch (_: Exception) { null }
     }

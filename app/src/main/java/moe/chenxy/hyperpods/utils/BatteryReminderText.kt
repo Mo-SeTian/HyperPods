@@ -11,10 +11,11 @@ object BatteryReminderText {
         val batteries = LowBatteryReminder.components(params)
         val readings = components.mapNotNull { component ->
             val battery = batteries[component]?.takeIf { it.battery in 0..100 } ?: return@mapNotNull null
-            val label = when (component) {
-                BatteryComponent.LEFT -> R.string.dashboard_left
-                BatteryComponent.RIGHT -> R.string.dashboard_right
-                BatteryComponent.CASE -> R.string.dashboard_case
+            val label = when {
+                params.singleBattery -> R.string.dashboard_headphones
+                component == BatteryComponent.LEFT -> R.string.dashboard_left
+                component == BatteryComponent.RIGHT -> R.string.dashboard_right
+                component == BatteryComponent.CASE -> R.string.dashboard_case
                 else -> return@mapNotNull null
             }
             resources.getString(label) + " ${battery.battery}%"

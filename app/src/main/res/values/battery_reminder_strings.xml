@@ -1,8 +1,11 @@
 <resources>
     <string name="battery_reminder_title">Low battery reminders</string>
     <string name="battery_reminder_ears">Earbud reminders</string>
+    <string name="battery_reminder_headset">Headset reminders</string>
     <string name="battery_reminder_ears_summary">Check each earbud separately and combine simultaneous warnings.</string>
+    <string name="battery_reminder_headset_summary">One battery for the whole headset; warn when it drops below the threshold.</string>
     <string name="battery_reminder_ears_threshold">Earbud warning threshold</string>
+    <string name="battery_reminder_headset_threshold">Headset warning threshold</string>
     <string name="battery_reminder_case">Charging case reminders</string>
     <string name="battery_reminder_case_summary">Only check fresh case reports. Offline case battery cannot be monitored.</string>
     <string name="battery_reminder_case_threshold">Case warning threshold</string>

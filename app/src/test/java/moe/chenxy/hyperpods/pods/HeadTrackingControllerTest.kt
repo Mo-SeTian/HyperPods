@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 import moe.chenxy.hyperpods.utils.AACPManager
 import moe.chenxy.hyperpods.utils.AACPWriter
+import moe.chenxy.hyperpods.utils.HeadTrackingCodec
 import moe.chenxy.hyperpods.utils.HeadTrackingPreview
 import moe.chenxy.hyperpods.utils.data.EarDetectionParams
 import moe.chenxy.hyperpods.utils.data.HyperPodsAction
@@ -45,6 +46,7 @@ class HeadTrackingControllerTest {
         broadcasts.`when`<BroadcastOptions> { BroadcastOptions.makeBasic() }.thenReturn(mock(BroadcastOptions::class.java, RETURNS_SELF))
         clock = mockStatic(SystemClock::class.java)
         clock.`when`<Long> { SystemClock.elapsedRealtime() }.thenAnswer { at }
+        HeadTrackingCodec.reset()
         reset()
         field("mContext").set(controller, context)
         field("headGestures").setBoolean(controller, false)
@@ -61,6 +63,7 @@ class HeadTrackingControllerTest {
     }
 
     @After fun tearDown() {
+        HeadTrackingCodec.reset()
         reset()
         field("mContext").set(controller, null)
         clock.close()
@@ -89,6 +92,37 @@ class HeadTrackingControllerTest {
         assertFalse(preview.active)
         assertArrayEquals(manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket()) +
             manager.createDataPacket(manager.createAlternateStopHeadTrackingPacket()), output.toByteArray())
+    }
+
+
+    @Test fun max2DiscoversDynamicMotionServiceAndRestartsTracking() {
+        controller.currentPodsInfo = controller.currentPodsInfo!!.copy(modelNumber = "A3454")
+        command("start")
+        val start16 = manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket(16))
+        assertArrayEquals(start16 + HeadTrackingCodec.allDescriptorsRequest(), output.toByteArray())
+        output.reset()
+
+        val descriptor = "devmotion6".encodeToByteArray().flatMap { listOf(it, 0.toByte()) }.toByteArray()
+        val desc = byteArrayOf(0x08, 22, 0x12, descriptor.size.toByte()) + descriptor
+        val proto = byteArrayOf(0x2A, desc.size.toByte()) + desc
+        val metadata = byteArrayOf(4, 0, 4, 0, 0x17, 0, 0, 0, 0x10, 0) +
+            byteArrayOf((proto.size and 0xFF).toByte(), ((proto.size ushr 8) and 0xFF).toByte()) + proto
+        manager.receivePacket(metadata)
+        assertEquals(22, manager.headTrackingServiceId)
+        assertArrayEquals(
+            manager.createDataPacket(manager.createAlternateStopHeadTrackingPacket(16)) +
+                manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket(22)),
+            output.toByteArray())
+        assertTrue(preview.active)
+    }
+
+    @Test fun airPods5RequestsTheDynamicMotionDescriptors() {
+        controller.currentPodsInfo = controller.currentPodsInfo!!.copy(modelNumber = "A3531")
+        command("start")
+        assertArrayEquals(
+            manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket(16)) +
+                HeadTrackingCodec.allDescriptorsRequest(),
+            output.toByteArray())
     }
 
     @Test fun phoneBroadcastStopsPreviewEvenWhenCallGesturesAreDisabled() {

@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.os.PowerManager
 import android.os.SystemClock
 import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
@@ -39,6 +41,7 @@ class HeadGestureCallsTest {
     private val output = ByteArrayOutputStream()
     private val manager = AACPManager(socket)
     private val lock = Any()
+    private val power = mock(PowerManager::class.java)
     private lateinit var calls: HeadGestureCalls
     private lateinit var clock: MockedStatic<SystemClock>
     private var at = 0L
@@ -47,6 +50,8 @@ class HeadGestureCallsTest {
         `when`(context.getSystemService(TelephonyManager::class.java)).thenReturn(phone)
         `when`(context.getSystemService(TelecomManager::class.java)).thenReturn(telecom)
         `when`(context.getSystemService(SubscriptionManager::class.java)).thenReturn(subscriptions)
+        `when`(context.getSystemService(PowerManager::class.java)).thenReturn(power)
+        `when`(power.isInteractive).thenReturn(true)
         val first = mock(SubscriptionInfo::class.java)
         val second = mock(SubscriptionInfo::class.java)
         `when`(first.subscriptionId).thenReturn(1)
@@ -67,8 +72,23 @@ class HeadGestureCallsTest {
 
     @After fun tearDown() { synchronized(lock) { calls.close() }; clock.close() }
 
-    private fun update(enabled: Boolean = true, supported: Boolean = true, worn: Boolean = true, current: AACPManager? = manager) =
-        synchronized(lock) { calls.update(current, enabled, supported, worn) }
+    private fun update(enabled: Boolean = true, supported: Boolean = true, worn: Boolean = true, current: AACPManager? = manager,
+        mediaEnabled: Boolean = false, nodAction: Int = HeadGestureMediaAction.PLAY_PAUSE.id,
+        shakeAction: Int = HeadGestureMediaAction.NEXT.id, previewActive: Boolean = false,
+        mediaScreenOffPause: Boolean = false) =
+        synchronized(lock) { calls.update(current, enabled, supported, worn, mediaEnabled, nodAction, shakeAction,
+            previewActive, mediaScreenOffPause) }
+
+    private fun withAudio(block: (AudioManager) -> Unit) {
+        val audio = mock(AudioManager::class.java)
+        `when`(context.getSystemService(AudioManager::class.java)).thenReturn(audio)
+        MediaControl.mContext = context
+        try {
+            block(audio)
+        } finally {
+            MediaControl.mContext = null
+        }
+    }
 
     private fun receiver(): BroadcastReceiver {
         val capture = ArgumentCaptor.forClass(BroadcastReceiver::class.java)
@@ -79,6 +99,12 @@ class HeadGestureCallsTest {
     private fun phoneChanged() {
         val intent = mock(Intent::class.java)
         `when`(intent.action).thenReturn(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+        receiver().onReceive(context, intent)
+    }
+
+    private fun screenChanged(action: String) {
+        val intent = mock(Intent::class.java)
+        `when`(intent.action).thenReturn(action)
         receiver().onReceive(context, intent)
     }
 
@@ -274,6 +300,75 @@ class HeadGestureCallsTest {
         assertTrue(reports.last().nods > 0)
         verifyNoInteractions(telecom)
         preview.stop("stopped")
+    }
+
+    @Test fun mediaGesturesRequireTwoMatchingGesturesAndTriggerPlayPause() {
+        `when`(phone.callState).thenReturn(TelephonyManager.CALL_STATE_IDLE)
+        withAudio { audio ->
+            update(enabled = false, mediaEnabled = true)
+            assertEquals("starting", calls.state)
+            at = 1000
+            calls.onMediaGesture(HeadGestureDetector.Gesture.NOD)
+            assertEquals("media_confirm", calls.state)
+            verify(audio, never()).dispatchMediaKeyEvent(any())
+            at = 1500
+            calls.onMediaGesture(HeadGestureDetector.Gesture.NOD)
+            assertEquals("tracking", calls.state)
+            assertEquals(HeadGestureMediaAction.PLAY_PAUSE,
+                calls.mediaActionFor(HeadGestureDetector.Gesture.NOD))
+            verify(audio, times(2)).dispatchMediaKeyEvent(any())
+        }
+    }
+
+    @Test fun shakeMediaGestureUsesTheConfiguredAction() {
+        `when`(phone.callState).thenReturn(TelephonyManager.CALL_STATE_IDLE)
+        withAudio { audio ->
+            update(enabled = false, mediaEnabled = true,
+                nodAction = HeadGestureMediaAction.PLAY_PAUSE.id,
+                shakeAction = HeadGestureMediaAction.NEXT.id)
+            at = 1000
+            calls.onMediaGesture(HeadGestureDetector.Gesture.SHAKE)
+            at = 1500
+            calls.onMediaGesture(HeadGestureDetector.Gesture.SHAKE)
+            assertEquals(HeadGestureMediaAction.NEXT,
+                calls.mediaActionFor(HeadGestureDetector.Gesture.SHAKE))
+            verify(audio, times(2)).dispatchMediaKeyEvent(any())
+        }
+    }
+
+    @Test fun screenOffPauseStopsMediaAndScreenOnResumes() {
+        `when`(phone.callState).thenReturn(TelephonyManager.CALL_STATE_IDLE)
+        `when`(power.isInteractive).thenReturn(false)
+        update(enabled = false, mediaEnabled = true, mediaScreenOffPause = true)
+        assertEquals("screen_off", calls.state)
+        assertTrue(output.toByteArray().isEmpty())
+        `when`(power.isInteractive).thenReturn(true)
+        screenChanged(Intent.ACTION_SCREEN_ON)
+        assertEquals("starting", calls.state)
+        assertArrayEquals(manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket()), output.toByteArray())
+    }
+
+    @Test fun mediaOnlyCanTrackWithoutCallControlPermissions() {
+        `when`(phone.callState).thenReturn(TelephonyManager.CALL_STATE_IDLE)
+        `when`(context.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS)).thenReturn(PackageManager.PERMISSION_DENIED)
+        `when`(context.checkSelfPermission(Manifest.permission.MODIFY_PHONE_STATE)).thenReturn(PackageManager.PERMISSION_DENIED)
+        update(enabled = true, mediaEnabled = true)
+        assertEquals("starting", calls.state)
+        assertArrayEquals(manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket()), output.toByteArray())
+    }
+
+    @Test fun previewPausesMediaTrackingAndResumesAfterPreview() {
+        `when`(phone.callState).thenReturn(TelephonyManager.CALL_STATE_IDLE)
+        val start = manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket())
+        val stop = manager.createDataPacket(manager.createAlternateStopHeadTrackingPacket())
+        update(enabled = false, mediaEnabled = true)
+        assertEquals("starting", calls.state)
+        update(enabled = false, mediaEnabled = true, previewActive = true)
+        assertEquals("preview", calls.state)
+        assertArrayEquals(start + stop, output.toByteArray())
+        update(enabled = false, mediaEnabled = true, previewActive = false)
+        assertEquals("starting", calls.state)
+        assertArrayEquals(start + stop + start, output.toByteArray())
     }
 
     @Test fun incomingCallTakesOverPreviewWithoutBeingStoppedByItsCleanup() {

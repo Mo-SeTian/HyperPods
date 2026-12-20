@@ -110,6 +110,21 @@ class BatteryNotificationTest {
         assertFalse(parser.needsRefresh)
     }
 
+    @Test fun airPodsMaxSingleHeadsetBatteryIsMirroredAndNotMistakenForAnEar() {
+        val max = byteArrayOf(4, 0, 4, 0, 4, 0, 1, 1, 1, 100, 2, 1)
+        assertTrue(parser.isBatteryData(max))
+        assertFalse(parser.isSingleBattery)
+        assertTrue(parser.setBattery(max, 1000))
+        assertTrue(parser.isSingleBattery)
+        assertEquals(listOf(100, 100, -1), parser.getBattery().map { it.level })
+        assertEquals(BatteryComponent.LEFT, parser.primaryComponent)
+        assertEquals(1000L, parser.lastValidReportAt(BatteryComponent.LEFT))
+        assertEquals(1000L, parser.lastValidReportAt(BatteryComponent.RIGHT))
+        assertTrue(parser.setBattery(packet(Battery(BatteryComponent.LEFT, 82, BatteryStatus.NOT_CHARGING)), 2000))
+        assertFalse(parser.isSingleBattery)
+        assertEquals(82, parser.getBattery()[0].level)
+    }
+
     @Test fun singleAndTwoEarReportsAreAcceptedWithoutAChargingCase() {
         assertTrue(parser.setBattery(packet(Battery(BatteryComponent.LEFT, 82, BatteryStatus.NOT_CHARGING))))
         assertEquals(82, parser.getBattery()[0].level)

@@ -7,8 +7,6 @@
  */
 package moe.chenxy.hyperpods.utils
 
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.abs
 
 /** Reverse-engineered relative estimates, not calibrated physical Euler angles.
@@ -20,27 +18,33 @@ class HeadPose {
     private var calibrated = false
     private var neutral2 = 0f
     private var neutral3 = 0f
-    private var previous: Pair<Int, Int>? = null
+    private var hasPrevious = false
+    private var previous2 = 0
+    private var previous3 = 0
 
     fun reset() {
         calibration.clear()
         calibrated = false
         neutral2 = 0f
         neutral3 = 0f
-        previous = null
+        hasPrevious = false
     }
 
-    fun process(packet: ByteArray): Sample? {
-        val motion = HeadGestureDetector.orientation(packet) ?: return null
-        val data = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
-        val o2 = data.getShort(45).toInt()
-        val o3 = data.getShort(47).toInt()
-        if (previous?.let { abs(o2 - it.first) > 32768 || abs(o3 - it.second) > 32768 } == true) {
+    fun process(packet: ByteArray): Sample? = process(HeadTrackingCodec.parseMotion(packet))
+
+    fun process(motion: HeadTrackingCodec.Motion?): Sample? {
+        motion ?: return null
+        if (abs(motion.horizontal) > 6000 || abs(motion.vertical) > 6000) return null
+        val o2 = motion.rotationB
+        val o3 = motion.rotationC
+        if (hasPrevious && (abs(o2 - previous2) > 32768 || abs(o3 - previous3) > 32768)) {
             // The reverse-engineered fields are not proven cyclic Euler angles.
             // Recalibrate on a signed-boundary discontinuity, rather than inventing a wrap formula.
             reset()
         }
-        previous = o2 to o3
+        hasPrevious = true
+        previous2 = o2
+        previous3 = o3
         if (!calibrated) {
             calibration.addLast(o2 to o3)
             while (calibration.maxOf { it.first } - calibration.minOf { it.first } > 640 ||

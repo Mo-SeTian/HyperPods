@@ -72,6 +72,7 @@ fun DeviceHero(name: String, model: AirPodsBase?, battery: BatteryParams, ears: 
     diagnostics: Bundle?, renameBlocked: Boolean, onRename: (String) -> Unit) {
     val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
+    val renameSheet = remember { mutableStateOf(false) }
     val visibility = remember { MutableTransitionState(false) }.apply { targetState = expanded }
     rememberUiForeground { expanded = false }
     BackHandler(expanded) { expanded = false }
@@ -90,7 +91,10 @@ fun DeviceHero(name: String, model: AirPodsBase?, battery: BatteryParams, ears: 
             }
         }
     }
-    val showCase = battery.case?.let { it.isConnected && it.battery in 0..100 } == true
+    val single = model?.isOverEar == true || battery.singleBattery
+    val showCase = !single && battery.case?.let { it.isConnected && it.battery in 0..100 } == true
+    val headsetWear = if (ears.left == EarDetectionStatus.IN_EAR || ears.right == EarDetectionStatus.IN_EAR)
+        EarDetectionStatus.IN_EAR else ears.left
     Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
@@ -111,7 +115,15 @@ fun DeviceHero(name: String, model: AirPodsBase?, battery: BatteryParams, ears: 
                             FidelityText(model?.name?.replace(" with Magsafe Charging Case (", " · ")?.removeSuffix(")")
                                 ?: stringResource(R.string.settings_reading), Modifier.padding(top = 4.dp, bottom = 12.dp), size = 12, color = Fidelity.muted())
                             FidelityDivider()
-                            RenamePod(Modifier.fillMaxWidth(), onRename, name, pending = renameBlocked || !expanded)
+                            MinimalLink(
+                                title = stringResource(R.string.rename_title),
+                                titleColor = Fidelity.accent(),
+                                enabled = !renameBlocked,
+                                onClick = {
+                                    expanded = false
+                                    renameSheet.value = true
+                                },
+                            )
                             FidelityDivider()
                             MinimalLink(stringResource(R.string.redesign_bluetooth), enabled = expanded, titleColor = Fidelity.accent()) {
                                 expanded = false
@@ -122,16 +134,22 @@ fun DeviceHero(name: String, model: AirPodsBase?, battery: BatteryParams, ears: 
                 }
             }
         }
-        FidelityProduct(model, showCase, Modifier.align(Alignment.CenterHorizontally).padding(top = 16.dp).size(220.dp, 126.dp))
+        FidelityProduct(model, showCase, Modifier.align(Alignment.CenterHorizontally).padding(top = 16.dp).size(220.dp, 126.dp),
+            singleBattery = single)
         Row(Modifier.fillMaxWidth().padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Reading(stringResource(R.string.dashboard_left), battery.left, ears.left, diagnostics, Modifier.weight(1f))
-            Box(Modifier.width(1.dp).height(40.dp).background(Fidelity.divider()))
-            Reading(stringResource(R.string.dashboard_right), battery.right, ears.right, diagnostics, Modifier.weight(1f))
-            if (showCase) {
+            if (single) {
+                Reading(stringResource(R.string.dashboard_headphones), battery.left, headsetWear, diagnostics, Modifier.weight(1f))
+            } else {
+                Reading(stringResource(R.string.dashboard_left), battery.left, ears.left, diagnostics, Modifier.weight(1f))
                 Box(Modifier.width(1.dp).height(40.dp).background(Fidelity.divider()))
-                Reading(stringResource(R.string.dashboard_case), battery.case, null, diagnostics, Modifier.weight(1f))
+                Reading(stringResource(R.string.dashboard_right), battery.right, ears.right, diagnostics, Modifier.weight(1f))
+                if (showCase) {
+                    Box(Modifier.width(1.dp).height(40.dp).background(Fidelity.divider()))
+                    Reading(stringResource(R.string.dashboard_case), battery.case, null, diagnostics, Modifier.weight(1f))
+                }
             }
         }
+        RenamePod(show = renameSheet, onNameChange = onRename, deviceName = name, pending = renameBlocked)
     }
 }
 
@@ -171,6 +189,10 @@ private fun Reading(label: String, params: PodBatteryParams?, wear: Byte?, diagn
 
 @Composable
 fun ModelArtwork(model: AirPodsBase?, modifier: Modifier = Modifier) {
+    if (model?.isOverEar == true) {
+        Image(painterResource(model.budsRes), null, modifier)
+        return
+    }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         for (right in listOf(false, true)) {
             val res = if (right) model?.rightBudsRes else model?.leftBudsRes

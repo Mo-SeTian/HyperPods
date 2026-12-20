@@ -15,6 +15,7 @@ class PodsSettingsTest {
             assertFalse(PodsSettings.supports(Key.SLEEP_DETECTION, model))
         for (value in listOf(-1, 0, 3, 255)) assertFalse(PodsSettings.knownValue(Key.SLEEP_DETECTION, value))
         assertTrue(Key.SLEEP_DETECTION in PodsSettings.optionalReports)
+        assertTrue(Key.ALLOW_OFF_OPTION in PodsSettings.optionalReports)
     }
     @Test fun timingOptionsMatchProtocolValuesAndHeadsetCapabilities() {
         for (key in listOf(Key.PRESS_SPEED, Key.HOLD_DURATION)) {

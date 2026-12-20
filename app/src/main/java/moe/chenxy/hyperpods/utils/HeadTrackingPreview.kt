@@ -94,10 +94,13 @@ class HeadTrackingPreview(private val stream: HeadTrackingStream, private val em
         }
     }
 
-    fun onPacket(packet: ByteArray, at: Long) {
+    fun onPacket(packet: ByteArray, at: Long) =
+        onMotion(HeadTrackingCodec.parseMotion(packet), at)
+
+    fun onMotion(motion: HeadTrackingCodec.Motion?, at: Long) {
         tick(at)
         if (!active) return
-        val sample = pose.process(packet) ?: return
+        val sample = pose.process(motion) ?: return
         lastPacket = at
         // Recognition uses every valid sample; UI telemetry is limited to 10 Hz.
         val gesture = if (lastGesture?.let { at - it < 1000 } == true) null else

@@ -21,6 +21,12 @@ class LowBatteryReminderTest {
         return decisions.filter { it.alert }.map { it.component }
     }
 
+    @Test fun headsetBatteryIsRemindedOnceAsOneComponent() {
+        val params = BatteryParams(battery(18), battery(18), singleBattery = true)
+        assertEquals(listOf(C.LEFT), LowBatteryReminder.lowComponents(params, settings))
+        assertEquals(listOf(C.LEFT), apply(params, fresh = intArrayOf(C.LEFT)))
+    }
+
     @Test fun eachEarIsComparedIndependentlyRatherThanAveraged() {
         val params = BatteryParams(battery(18), battery(80))
         assertEquals(listOf(C.LEFT), apply(params))

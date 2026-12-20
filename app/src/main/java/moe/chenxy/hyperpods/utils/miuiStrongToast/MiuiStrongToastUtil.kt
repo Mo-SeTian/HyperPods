@@ -145,6 +145,39 @@ object MiuiStrongToastUtil {
         }
     }
 
+    /** AirPods Max report a single battery; the bundled earbud animation does not apply. */
+    fun showSinglePodsBatteryToast(
+        context: Context,
+        level: Int,
+        charging: Boolean,
+        lowBatteryThreshold: Int = 20
+    ) {
+        if (!isHyperOS) return
+        try {
+            val text = TextParams("$level %",
+                if (charging) colorGreen else if (level <= lowBatteryThreshold) colorRed else Color.WHITE,
+                turnAnim = true)
+            val bean = StrongToastBean(
+                Left(textParams = text),
+                Right(iconParams = IconParams(Category.DRAWABLE, FileType.SVG, "earphone", 1))
+            )
+            val bundle = DeviceNotificationBundle.Builder()
+                .setPackageName(HyperPodsBroadcasts.XIAOMI_BLUETOOTH)
+                .setStrongToastCategory(StrongToastCategory.TEXT_BITMAP_INTENT)
+                .setDuration(5000)
+                .setNotifyId("headset_wear_notification")
+                .setTarget(null)
+                .setParam(Json.encodeToString(StrongToastBean.serializer(), bean))
+                .onCreate()
+            val service = context.getSystemService(Context.STATUS_BAR_SERVICE)
+            service.javaClass.getMethod(
+                "setStatus", Int::class.javaPrimitiveType, String::class.java, Bundle::class.java
+            ).invoke(service, 1, "strong_toast_action", bundle)
+        } catch (_: Exception) {
+            Log.e("Art_Chen", "Failed to show single headset battery toast")
+        }
+    }
+
     fun showPodsBatteryToast(
         context: Context,
         leftVideoUri: Uri,

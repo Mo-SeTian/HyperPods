@@ -1619,6 +1619,15 @@ class L2CAPControllerSettingsTest {
         assertNull(field("conversationMedia").get(controller))
     }
 
+    @Test fun max2CupSwapDoesNotEndConversationWhileHeadsetRemainsWorn() {
+        conversationPlayer()
+        controller.currentPodsInfo = controller.currentPodsInfo!!.copy(modelNumber = "A3454")
+        conversationStatus(1)
+        manager.receivePacket(byteArrayOf(4, 0, 4, 0, 6, 0, 1, 0))
+        manager.receivePacket(byteArrayOf(4, 0, 4, 0, 6, 0, 0, 1))
+        assertNotNull(field("conversationMedia").get(controller))
+    }
+
     @Test fun earRemovalOrCallDuringControlRecoveryRevokesConversationResume() {
         for (call in listOf(false, true)) {
             val player = conversationPlayer()

@@ -27,8 +27,10 @@ object LowBatteryReminder {
     private const val CRITICAL_SENT = 2
     data class Decision(val component: Int, val previous: Int, val next: Int, val alert: Boolean)
 
-    fun components(params: BatteryParams): Map<Int, PodBatteryParams?> = linkedMapOf(
-        BatteryComponent.LEFT to params.left, BatteryComponent.RIGHT to params.right, BatteryComponent.CASE to params.case)
+    fun components(params: BatteryParams): Map<Int, PodBatteryParams?> =
+        if (params.singleBattery) linkedMapOf(BatteryComponent.LEFT to params.left)
+        else linkedMapOf(
+            BatteryComponent.LEFT to params.left, BatteryComponent.RIGHT to params.right, BatteryComponent.CASE to params.case)
 
     fun lowComponents(params: BatteryParams, settings: LowBatterySettings): List<Int> =
         components(params).filter { (component, battery) -> settings.valid && settings.enabled(component) &&

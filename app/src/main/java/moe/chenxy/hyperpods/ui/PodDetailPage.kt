@@ -68,6 +68,7 @@ import moe.chenxy.hyperpods.utils.Capability
 import moe.chenxy.hyperpods.utils.PodsSettings
 import moe.chenxy.hyperpods.utils.LowBatterySettings
 import moe.chenxy.hyperpods.utils.LowBatteryReminder
+import moe.chenxy.hyperpods.utils.HeadGestureMediaAction
 import moe.chenxy.hyperpods.utils.data.HyperPodsPrefsKey as Key
 import moe.chenxy.hyperpods.utils.data.BatteryParams
 import moe.chenxy.hyperpods.utils.data.EarDetectionParams
@@ -114,6 +115,14 @@ fun PodDetailPage(
     onConversationPauseMediaChange: (Boolean) -> Unit = {},
     headGestures: Boolean = false,
     onHeadGesturesChange: (Boolean) -> Unit = {},
+    headGestureMedia: Boolean = false,
+    onHeadGestureMediaChange: (Boolean) -> Unit = {},
+    headGestureMediaScreenOffPause: Boolean = false,
+    onHeadGestureMediaScreenOffPauseChange: (Boolean) -> Unit = {},
+    headGestureNod: Int = HeadGestureMediaAction.PLAY_PAUSE.id,
+    onHeadGestureNodChange: (Int) -> Unit = {},
+    headGestureShake: Int = HeadGestureMediaAction.NEXT.id,
+    onHeadGestureShakeChange: (Int) -> Unit = {},
     onAllowOffChange: (Boolean) -> Unit = {},
     onSettingChange: (String, Int) -> Unit = { _, _ -> },
     diagnostics: Bundle? = null,
@@ -131,8 +140,10 @@ fun PodDetailPage(
     // Explicit native strength writes do not require an earlier firmware echo.
     // The controller still checks the model, range, socket and recovery state.
     fun ready(key: String) = foreground && isActive && connection != "disconnected" && connection != "failed" && !controlsBlocked && PodsSettings.supports(key, model) && key !in pendingSettings &&
-        (key in settings || (key == Key.MICROPHONE_MODE || key == Key.LISTENING_MODE_BYTE || key == Key.ADAPTIVE_AUDIO_LEVEL) &&
-            diagnostics?.getString("connection") == "connected")
+        (key in settings ||
+            (key == Key.ALLOW_OFF_OPTION && model?.isOverEar == true) ||
+            ((key == Key.MICROPHONE_MODE || key == Key.LISTENING_MODE_BYTE || key == Key.ADAPTIVE_AUDIO_LEVEL) &&
+                diagnostics?.getString("connection") == "connected"))
     @Composable
     fun statusText(key: String): String? {
         val status = when (settingFeedback[key]) {
@@ -344,9 +355,11 @@ fun PodDetailPage(
                                 FidelityDivider()
                             }
                         }
-                        FidelityMicrophoneRow(stringResource(R.string.microphone), listOf(stringResource(R.string.microphone_auto),
-                            stringResource(R.string.microphone_left), stringResource(R.string.microphone_right)),
-                            if (Key.MICROPHONE_MODE in settings) microphoneMode else -1, ready(Key.MICROPHONE_MODE), onMicrophoneModeChange)
+                        if (PodsSettings.supports(Key.MICROPHONE_MODE, model)) FidelityMicrophoneRow(
+                            stringResource(R.string.microphone), listOf(stringResource(R.string.microphone_auto),
+                                stringResource(R.string.microphone_left), stringResource(R.string.microphone_right)),
+                            if (Key.MICROPHONE_MODE in settings) microphoneMode else -1,
+                            ready(Key.MICROPHONE_MODE), onMicrophoneModeChange)
                         if (earDetectionEnable) {
                             FidelityDivider()
                             MinimalToggle(stringResource(R.string.fidelity_speaker), stringResource(R.string.fidelity_speaker_summary),
@@ -386,11 +399,51 @@ fun PodDetailPage(
                         FidelitySection(stringResource(R.string.dashboard_operation), modifier = titleModifier)
                         Card(modifier = cardModifier) {
                             if (page == 9 && model?.capabilities?.contains(Capability.HEAD_GESTURES) == true) {
+                                val headGestureStatusText = stringResource(
+                                    headGestureStatus(diagnostics?.getString("head_gestures")))
                                 DashboardToggle(stringResource(R.string.head_gestures_title),
-                                    stringResource(R.string.head_gestures_summary) + "\n" +
-                                        stringResource(headGestureStatus(diagnostics?.getString("head_gestures"))),
+                                    stringResource(R.string.head_gestures_summary) +
+                                        if (headGestures) "\n$headGestureStatusText" else "",
                                     headGestures, onHeadGesturesChange)
                                 FidelityDivider()
+                                DashboardToggle(stringResource(R.string.head_gestures_media_title),
+                                    stringResource(R.string.head_gestures_media_summary) +
+                                        if (headGestureMedia) "\n$headGestureStatusText" else "",
+                                    headGestureMedia, onHeadGestureMediaChange)
+                                if (headGestureMedia) {
+                                    FidelityDivider()
+                                    DashboardToggle(stringResource(R.string.head_gestures_media_screen_off_title),
+                                        stringResource(R.string.head_gestures_media_screen_off_summary),
+                                        headGestureMediaScreenOffPause, onHeadGestureMediaScreenOffPauseChange)
+                                    FidelityDivider()
+                                    val mediaActions = HeadGestureMediaAction.entries.map { action ->
+                                        stringResource(when (action) {
+                                            HeadGestureMediaAction.PLAY_PAUSE -> R.string.head_gesture_action_play_pause
+                                            HeadGestureMediaAction.NEXT -> R.string.head_gesture_action_next
+                                            HeadGestureMediaAction.PREVIOUS -> R.string.head_gesture_action_previous
+                                            HeadGestureMediaAction.VOLUME_UP -> R.string.head_gesture_action_volume_up
+                                            HeadGestureMediaAction.VOLUME_DOWN -> R.string.head_gesture_action_volume_down
+                                        })
+                                    }
+                                    val nodIndex = HeadGestureMediaAction.entries.indexOfFirst { it.id == headGestureNod }
+                                        .coerceAtLeast(0)
+                                    val shakeIndex = HeadGestureMediaAction.entries.indexOfFirst { it.id == headGestureShake }
+                                        .coerceAtLeast(0)
+                                    MinimalDropdown(
+                                        title = stringResource(R.string.head_gestures_media_nod),
+                                        items = mediaActions,
+                                        selectedIndex = nodIndex,
+                                        onSelectedIndexChange = { onHeadGestureNodChange(HeadGestureMediaAction.entries[it].id) },
+                                    )
+                                    FidelityDivider()
+                                    MinimalDropdown(
+                                        title = stringResource(R.string.head_gestures_media_shake),
+                                        items = mediaActions,
+                                        selectedIndex = shakeIndex,
+                                        onSelectedIndexChange = { onHeadGestureShakeChange(HeadGestureMediaAction.entries[it].id) },
+                                    )
+                                    FidelityDivider()
+                                }
                                 DashboardLink(stringResource(R.string.head_test_title),
                                     stringResource(R.string.head_test_summary)) { detailPage = 4 }
                             }
@@ -400,26 +453,29 @@ fun PodDetailPage(
                 }
 
                 if (page == 10) item(key = "more_battery_reminders") {
+                    val overEar = model?.isOverEar == true
                     FidelitySection(stringResource(R.string.battery_reminder_title), modifier = titleModifier)
                     Card(modifier = cardModifier) {
-                        MinimalToggle(title = stringResource(R.string.battery_reminder_ears),
-                            summary = stringResource(R.string.battery_reminder_ears_summary),
+                        MinimalToggle(title = stringResource(if (overEar) R.string.battery_reminder_headset else R.string.battery_reminder_ears),
+                            summary = stringResource(if (overEar) R.string.battery_reminder_headset_summary else R.string.battery_reminder_ears_summary),
                             checked = lowBatterySettings.earsEnabled,
                             onCheckedChange = { onLowBatterySettingsChange(lowBatterySettings.copy(earsEnabled = it)) })
-                        MinimalDropdown(title = stringResource(R.string.battery_reminder_ears_threshold),
+                        MinimalDropdown(title = stringResource(if (overEar) R.string.battery_reminder_headset_threshold else R.string.battery_reminder_ears_threshold),
                             items = LowBatteryReminder.thresholds.map { "$it%" },
                             selectedIndex = LowBatteryReminder.thresholds.indexOf(lowBatterySettings.earsThreshold),
                             enabled = lowBatterySettings.earsEnabled,
                             onSelectedIndexChange = { onLowBatterySettingsChange(lowBatterySettings.copy(earsThreshold = LowBatteryReminder.thresholds[it])) })
-                        MinimalToggle(title = stringResource(R.string.battery_reminder_case),
-                            summary = stringResource(R.string.battery_reminder_case_summary),
-                            checked = lowBatterySettings.caseEnabled,
-                            onCheckedChange = { onLowBatterySettingsChange(lowBatterySettings.copy(caseEnabled = it)) })
-                        MinimalDropdown(title = stringResource(R.string.battery_reminder_case_threshold),
-                            items = LowBatteryReminder.thresholds.map { "$it%" },
-                            selectedIndex = LowBatteryReminder.thresholds.indexOf(lowBatterySettings.caseThreshold),
-                            enabled = lowBatterySettings.caseEnabled,
-                            onSelectedIndexChange = { onLowBatterySettingsChange(lowBatterySettings.copy(caseThreshold = LowBatteryReminder.thresholds[it])) })
+                        if (!overEar) {
+                            MinimalToggle(title = stringResource(R.string.battery_reminder_case),
+                                summary = stringResource(R.string.battery_reminder_case_summary),
+                                checked = lowBatterySettings.caseEnabled,
+                                onCheckedChange = { onLowBatterySettingsChange(lowBatterySettings.copy(caseEnabled = it)) })
+                            MinimalDropdown(title = stringResource(R.string.battery_reminder_case_threshold),
+                                items = LowBatteryReminder.thresholds.map { "$it%" },
+                                selectedIndex = LowBatteryReminder.thresholds.indexOf(lowBatterySettings.caseThreshold),
+                                enabled = lowBatterySettings.caseEnabled,
+                                onSelectedIndexChange = { onLowBatterySettingsChange(lowBatterySettings.copy(caseThreshold = LowBatteryReminder.thresholds[it])) })
+                        }
                         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             FidelityText(stringResource(R.string.battery_reminder_rules), size = 16, weight = FontWeight.SemiBold)
                             FidelityText(stringResource(R.string.battery_reminder_rules_summary), size = 12, color = Fidelity.muted())

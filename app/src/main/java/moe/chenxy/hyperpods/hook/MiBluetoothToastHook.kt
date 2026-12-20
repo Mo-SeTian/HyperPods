@@ -43,10 +43,12 @@ import moe.chenxy.hyperpods.utils.data.BatteryParams
 import moe.chenxy.hyperpods.utils.miuiStrongToast.MiuiStrongToastUtil.showCaseBatteryToast
 import moe.chenxy.hyperpods.utils.miuiStrongToast.MiuiStrongToastUtil
 import moe.chenxy.hyperpods.utils.miuiStrongToast.MiuiStrongToastUtil.showPodsBatteryToast
+import moe.chenxy.hyperpods.utils.miuiStrongToast.MiuiStrongToastUtil.showSinglePodsBatteryToast
 import org.json.JSONObject
 import moe.chenxy.hyperpods.utils.HyperPodsBroadcasts
 import moe.chenxy.hyperpods.utils.data.HyperPodsAction
 import java.io.File
+import java.util.Locale
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -71,48 +73,48 @@ object MiBluetoothToastHook : YukiBaseHooker(){
 
     @OptIn(ExperimentalEncodingApi::class)
     override fun onHook() {
+        // Notification updates are frequent; resolve and grant each content URI once
+        // per process. The grant persists across SystemUI notification rebuilds.
+        val uriCache = java.util.concurrent.ConcurrentHashMap<String, Uri>()
+
         fun getCaseMp4Uri(context: Context): Uri? {
-            val file = File(context.filesDir, "my_internal_files")
-            if (file.isDirectory || file.mkdirs()) {
-                val file2 = File(file, "airpods_gen3_case.mp4")
-                if (!file2.exists()) {
-                    file2.createNewFile()
-                    file2.writeBytes(Base64.decode(CASE_MP4_BASE64))
-                    file2.setReadable(true)
-                }
-                val uri = FileProvider.getUriForFile(
+            val directory = File(context.filesDir, "my_internal_files")
+            if (!directory.isDirectory && !directory.mkdirs()) return null
+            val file2 = File(directory, "airpods_gen3_case.mp4")
+            if (!file2.exists()) {
+                file2.createNewFile()
+                file2.writeBytes(Base64.decode(CASE_MP4_BASE64))
+                file2.setReadable(true)
+            }
+            uriCache["case"]?.let { return it }
+            val uri = FileProvider.getUriForFile(
+                context,
+                "com.xiaomi.bluetooth.fileprovider",
+                file2
+            )
+            context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            uriCache["case"] = uri
+            return uri
+        }
+
+        fun getResourcesUrl(context: Context, name: String): Uri? = try {
+            val file2 = File(File(context.filesDir, "my_internal_files"), "$name.mp4")
+            if (!file2.exists()) {
+                uriCache.remove(name)
+                null
+            } else {
+                uriCache[name] ?: FileProvider.getUriForFile(
                     context,
                     "com.xiaomi.bluetooth.fileprovider",
                     file2
-                )
-                context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                return uri
-            }
-            return null
-        }
-
-        fun getResourcesUrl(context: Context, name: String) : Uri? {
-            var uri: Uri? = null
-            try {
-                val file = File(context.filesDir, "my_internal_files")
-                if (file.exists()) {
-                    val str3 = "$name.mp4"
-                    val file2 = File(file, str3)
-                    if (file2.exists()) {
-                        uri = FileProvider.getUriForFile(
-                            context,
-                            "com.xiaomi.bluetooth.fileprovider",
-                            file2
-                        )
-                        context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
+                ).also { uri ->
+                    context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    uriCache[name] = uri
                 }
-            } catch (e: Exception) {
-                Log.e("Art_Chen", "getResourcesUrl failed! ", e)
             }
-            Log.d("Art_Chen", "getResourceUri uri = $uri")
-            return uri
-
+        } catch (e: Exception) {
+            Log.e("Art_Chen", "getResourcesUrl failed! ", e)
+            null
         }
 
         fun deleteIntent(context: Context, bluetoothDevice: BluetoothDevice): PendingIntent? {
@@ -140,13 +142,28 @@ object MiBluetoothToastHook : YukiBaseHooker(){
         }
 
         fun shouldShowCaseBattery(batteryParams: BatteryParams): Boolean {
+            if (batteryParams.singleBattery) return false
             return batteryParams.case?.isConnected == true &&
                     (batteryParams.left?.isInCase == true || batteryParams.right?.isInCase == true)
         }
 
         fun buildIslandTicker(batteryParams: BatteryParams): String {
+            if (batteryParams.singleBattery)
+                return PodsIslandData.batteryText(batteryParams.left)
             return "${PodsIslandData.batteryText(batteryParams.left)} / ${PodsIslandData.batteryText(batteryParams.right)}"
         }
+
+        /** App strings are not part of the Xiaomi Bluetooth process resources. */
+        fun appText(context: Context, res: Int, fallback: String): String =
+            runCatching { context.createPackageContext(BuildConfig.APPLICATION_ID, 0).resources.getString(res) }
+                .recoverCatching {
+                    context.packageManager.getResourcesForApplication(BuildConfig.APPLICATION_ID).getString(res)
+                }
+                .getOrDefault(fallback)
+
+        fun headphonesLabel(context: Context): String =
+            appText(context, R.string.dashboard_headphones,
+                if (Locale.getDefault().language.startsWith("zh")) "耳机" else "Headphones")
 
         fun buildNotification(bluetoothDevice: BluetoothDevice, context: Context, batteryParams: BatteryParams,
             warning: String = ""): Notification.Builder {
@@ -191,16 +208,22 @@ object MiBluetoothToastHook : YukiBaseHooker(){
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
 
-            val caseBattStr = if (shouldShowCaseBattery(batteryParams))
-                "${context.resources.getString(miheadset_notification_Box)}：${batteryParams.case!!.battery} %" +
-                        "${if (batteryParams.case!!.isCharging) " ⚡" else ""}\n"
-            else ""
-            val leftEar = "${context.resources.getString(miheadset_notification_LeftEar)}：${PodsIslandData.batteryText(batteryParams.left)}" +
+            val content: String = if (batteryParams.singleBattery) {
+                val label = headphonesLabel(context)
+                (if (warning.isEmpty()) "" else "$warning\n") +
+                    "$label：${PodsIslandData.batteryText(batteryParams.left)}" +
                     (if (batteryParams.left?.isCharging == true) " ⚡" else "")
-            val rightEar = " | ${context.resources.getString(miheadset_notification_RightEar)}：${PodsIslandData.batteryText(batteryParams.right)}" +
-                    (if (batteryParams.right?.isCharging == true) " ⚡" else "")
-
-            val content: String = (if (warning.isEmpty()) "" else "$warning\n") + caseBattStr + leftEar + rightEar
+            } else {
+                val caseBattStr = if (shouldShowCaseBattery(batteryParams))
+                    "${context.resources.getString(miheadset_notification_Box)}：${batteryParams.case!!.battery} %" +
+                            "${if (batteryParams.case!!.isCharging) " ⚡" else ""}\n"
+                else ""
+                val leftEar = "${context.resources.getString(miheadset_notification_LeftEar)}：${PodsIslandData.batteryText(batteryParams.left)}" +
+                        (if (batteryParams.left?.isCharging == true) " ⚡" else "")
+                val rightEar = " | ${context.resources.getString(miheadset_notification_RightEar)}：${PodsIslandData.batteryText(batteryParams.right)}" +
+                        (if (batteryParams.right?.isCharging == true) " ⚡" else "")
+                (if (warning.isEmpty()) "" else "$warning\n") + caseBattStr + leftEar + rightEar
+            }
             return Notification.Builder(context, "BTHeadset$address").setSmallIcon(
                 android.R.drawable.stat_sys_data_bluetooth
             ).setWhen(0L).setTicker(alias).setDefaults(-1).setContentTitle(alias)
@@ -292,12 +315,19 @@ object MiBluetoothToastHook : YukiBaseHooker(){
             val cardIcon = model?.let { Icon.createWithResource(BuildConfig.APPLICATION_ID, it.budsRes) }
                 ?: Icon.createWithResource(BuildConfig.APPLICATION_ID, R.drawable.dashboard_headphones)
             val islandPics = Bundle().apply {
-                putParcelable(PodsIslandData.LEFT_ICON,
-                    Icon.createWithResource(BuildConfig.APPLICATION_ID, model?.leftBudsRes ?: R.drawable.dashboard_headphones)
-                        .apply { if (model == null) setTint(android.graphics.Color.WHITE) })
-                putParcelable(PodsIslandData.RIGHT_ICON,
-                    Icon.createWithResource(BuildConfig.APPLICATION_ID, model?.rightBudsRes ?: R.drawable.dashboard_headphones)
-                        .apply { if (model == null) setTint(android.graphics.Color.WHITE) })
+                if (batteryParams.singleBattery) {
+                    putParcelable(PodsIslandData.LEFT_ICON,
+                        Icon.createWithResource(BuildConfig.APPLICATION_ID,
+                            model?.budsRes ?: R.drawable.dashboard_headphones)
+                            .apply { if (model == null) setTint(android.graphics.Color.WHITE) })
+                } else {
+                    putParcelable(PodsIslandData.LEFT_ICON,
+                        Icon.createWithResource(BuildConfig.APPLICATION_ID, model?.leftBudsRes ?: R.drawable.dashboard_headphones)
+                            .apply { if (model == null) setTint(android.graphics.Color.WHITE) })
+                    putParcelable(PodsIslandData.RIGHT_ICON,
+                        Icon.createWithResource(BuildConfig.APPLICATION_ID, model?.rightBudsRes ?: R.drawable.dashboard_headphones)
+                            .apply { if (model == null) setTint(android.graphics.Color.WHITE) })
+                }
             }
 
             // An empty focus title is invalid while the initial AACP report is
@@ -305,7 +335,8 @@ object MiBluetoothToastHook : YukiBaseHooker(){
             val expandedText = PodsIslandData.expandedText(batteryParams,
                 context.resources.getString(miheadset_notification_LeftEar),
                 context.resources.getString(miheadset_notification_RightEar),
-                context.resources.getString(miheadset_notification_Box), warning)
+                context.resources.getString(miheadset_notification_Box), warning,
+                headphonesLabel(context))
             val actionObject = JSONObject()
             actionObject.put("action", "miui.focus.action_disconnect")
 
@@ -429,6 +460,13 @@ object MiBluetoothToastHook : YukiBaseHooker(){
                             HyperPodsAction.ACTION_STRONG_TOAST -> {
                                 val batteryParams = intent.getParcelableExtra("batteryParams", BatteryParams::class.java) ?: return
                                 MiuiStrongToastUtil.updateCaseBatteryState(batteryParams)
+                                if (batteryParams.singleBattery) {
+                                    // AirPods Max report one battery and are not the bundled earbud animation.
+                                    batteryParams.left?.takeIf { it.isConnected }?.let {
+                                        showSinglePodsBatteryToast(context, it.battery, it.isCharging, 20)
+                                    }
+                                    return
+                                }
                                 val caseUri = getCaseMp4Uri(context)
                                 if (!batteryParams.left!!.isConnected && !batteryParams.right!!.isConnected && batteryParams.case!!.isConnected && caseUri != null) {
                                     showCaseBatteryToast(context, batteryParams.case!!.battery, batteryParams.case!!.isCharging, caseUri, 20)

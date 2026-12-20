@@ -10,6 +10,16 @@
 - [LibrePods](https://github.com/librepods-org/librepods)：耳机协议、型号与能力表、部分图片、头部手势及姿态计算的实现或参考来源；具体版本、改编范围与署名见源码和下文记录。
 - [Miuix](https://github.com/compose-miuix-ui/miuix)：Compose 设置界面控件。
 
+### AirPods Max 2 适配（开发分支）
+
+- 新增 AirPods Max 2（型号 `A3454`）机型与头戴单机形态；听音模式、对话感知、自适应音频、自适应音量与头部手势按 H2 能力开放，不显示单耳降噪、滑动调音和充电盒提醒。
+- 头部追踪参考 PodTide 的 BuddySensorCodec：从 `0x0017` 的 `FIELD_DESCRIPTOR` 动态发现 `devmotion6` 服务；AirPods 5、Max 2、AirPods Pro 3 等新固件在发现前发送 `AllDescriptorsRequest` 探测，失败时有限重试。支持 32 字节以上的新姿态块、RemoteHID 输入报告与旧版固定偏移包。开放“允许关闭聆听模式”设置；头戴固件不回报 `ALLOW_OFF_OPTION` 时默认允许 Off，明确回报关闭时仍从集合移除 Off。
+- 头部手势支持来电接听/拒接；可单独开启媒体控制，3 秒内连续两次点头或摇头触发播放/暂停、上一首/下一首或音量加减，动作可配置。开启后会持续读取头部运动，略增耗电；还可开启“屏幕关闭时暂停媒体手势”作为省电选项，亮屏后自动恢复。
+- 头部追踪解析改为原地扫描并复用解析器，手势检测使用原始类型环形缓冲，减少每包分配和 GC；通知文件 URI 按进程缓存；应用进入后台时暂停设置页广播接收，诊断事件合并后批量写入。
+- 单头戴的佩戴与对话感知按整机（任一杯传感器）判断，避免两路杯传感器不同步时误判摘机。协议按单电池处理：`04 00 04 00 04 00 01` 后接组件 `0x01` 的 12 字节电量包会镜像为左右两路，界面、通知和超级岛再折叠回一个整机电量；充电状态直接取自耳机电量回报。
+- 通知、超级岛和低电量提醒统一使用“耳机 / Headphones”标签，不显示充电盒；超级岛大区只填左模块，避免伪造第二个电量。
+- 电源与型号参考 [LibrePods PR #767](https://github.com/librepods-org/librepods/pull/767) 与 [PodTide](https://github.com/Stormlyd/PodTide) 的 A3454 配置；头部追踪协议改编自 PodTide 的 BuddySensorCodec（GPL-3.0）；AirPods Max 2 图片来自 LibrePods PR（GPL-3.0）。代码支持尚未在 Max 2 实机验证，首次使用请重点确认单电池、降噪/自适应切换、头部追踪与佩戴检测。
+
 当前设置界面继续使用原生 Compose / Miuix，浅色纯白背景、蓝色强调，并支持深色模式与系统字体。首页通过连续滑块在通透、自适应和降噪之间调节，自适应范围内控制耳机原生强度；左右耳独立显示电量，耳机仓在线且电量有效时显示，图片使用各型号已有资源。均衡器和更多设置统一列表样式，设备信息与连接诊断位于关于页，状态同步重试位于模块状态下方；各页独立保留滚动位置，支持可中断的页面过渡与系统减少动画设置。最新设置逻辑修复及实机验收边界见 [LibrePods 功能对照与修复记录](docs/LibrePods功能对照审查.md)。
 
 自适应降噪调节参考 [LibrePods 的设置更新方式](https://github.com/librepods-org/librepods/blob/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/java/me/kavishdevar/librepods/presentation/viewmodel/AirPodsViewModel.kt#L370)：成功发送后保留滑杆新值，不再因 3 秒内没有对应回报而误报失败；诊断仍标记“已发送但未收到回报”，后续真实回报校正本地值。发送失败保留原值并明确提示，实际听音模式切换仍需耳机确认。

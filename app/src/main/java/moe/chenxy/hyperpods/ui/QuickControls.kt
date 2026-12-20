@@ -234,6 +234,7 @@ internal fun QuickControlsPanel(
     val leftLevel = battery.left.validLevel().takeIf { connected }
     val caseLevel = battery.case.validLevel().takeIf { connected }
     val rightLevel = battery.right.validLevel().takeIf { connected }
+    val single = model?.isOverEar == true || battery.singleBattery
     CompositionLocalProvider(LocalFidelityTextPalette provides quickTextPalette) {
         Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())
             .semantics { paneTitle = title }.padding(18.dp)) {
@@ -253,14 +254,19 @@ internal fun QuickControlsPanel(
             }
             if (connected) {
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    BatteryCell(R.string.dashboard_left, leftLevel, model?.leftBudsRes ?: R.drawable.dashboard_headphones,
-                        42.dp, Modifier.weight(1f))
-                    if (caseLevel != null) {
-                        BatteryCell(R.string.quick_case, caseLevel, model?.caseRes ?: R.drawable.airpods_pro_case_notification,
-                            56.dp, Modifier.weight(1f))
+                    if (single) {
+                        BatteryCell(R.string.dashboard_headphones, leftLevel,
+                            model?.budsRes ?: R.drawable.dashboard_headphones, 64.dp, Modifier.weight(1f))
+                    } else {
+                        BatteryCell(R.string.dashboard_left, leftLevel, model?.leftBudsRes ?: R.drawable.dashboard_headphones,
+                            42.dp, Modifier.weight(1f))
+                        if (caseLevel != null) {
+                            BatteryCell(R.string.quick_case, caseLevel, model?.caseRes ?: R.drawable.airpods_pro_case_notification,
+                                56.dp, Modifier.weight(1f))
+                        }
+                        BatteryCell(R.string.dashboard_right, rightLevel, model?.rightBudsRes ?: R.drawable.dashboard_headphones,
+                            42.dp, Modifier.weight(1f))
                     }
-                    BatteryCell(R.string.dashboard_right, rightLevel, model?.rightBudsRes ?: R.drawable.dashboard_headphones,
-                        42.dp, Modifier.weight(1f))
                 }
             }
             listening()

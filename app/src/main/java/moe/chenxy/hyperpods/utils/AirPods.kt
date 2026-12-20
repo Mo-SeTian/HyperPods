@@ -21,6 +21,14 @@ package moe.chenxy.hyperpods.utils
 
 import moe.chenxy.hyperpods.R
 
+enum class FormFactor {
+    /** Earbuds in a charging case: separate left, right and case batteries. */
+    IN_EAR,
+
+    /** Over-ear headphones: one body and one battery, with no battery in the case. */
+    OVER_EAR
+}
+
 open class AirPodsBase(
     val modelNumber: List<String>,
     val name: String,
@@ -31,8 +39,14 @@ open class AirPodsBase(
     val leftBudsRes: Int,
     val rightBudsRes: Int,
     val caseRes: Int,
-    val capabilities: Set<Capability>
-)
+    val capabilities: Set<Capability>,
+    val formFactor: FormFactor = FormFactor.IN_EAR
+) {
+    val isOverEar: Boolean get() = formFactor == FormFactor.OVER_EAR
+
+    /** AirPods Max ship with a smart case that holds no battery. */
+    val hasCase: Boolean get() = formFactor == FormFactor.IN_EAR
+}
 enum class Capability {
     LISTENING_MODE,
     CONVERSATION_AWARENESS,
@@ -243,6 +257,27 @@ class AirPodsPro3: AirPodsBase(
     )
 )
 
+// AirPods Max 2 (H2, 2026) reports model number A3454 and a single battery
+// component. Capabilities follow LibrePods PR #767 and PodTide's A3454 profile.
+class AirPodsMax2: AirPodsBase(
+    modelNumber = listOf("A3454"),
+    name = "AirPods Max 2",
+    displayName = "AirPods Max",
+    budCaseRes = R.drawable.airpods_max_2,
+    budsRes = R.drawable.airpods_max_2,
+    leftBudsRes = R.drawable.airpods_max_2,
+    rightBudsRes = R.drawable.airpods_max_2,
+    caseRes = R.drawable.airpods_max_2,
+    capabilities = setOf(
+        Capability.LISTENING_MODE,
+        Capability.CONVERSATION_AWARENESS,
+        Capability.ADAPTIVE_AUDIO,
+        Capability.ADAPTIVE_VOLUME,
+        Capability.HEAD_GESTURES
+    ),
+    formFactor = FormFactor.OVER_EAR
+)
+
 data class AirPodsInstance(
     val name: String,
     val model: AirPodsBase,
@@ -269,7 +304,8 @@ object AirPodsModels {
         AirPodsPro1(),
         AirPodsPro2Lightning(),
         AirPodsPro2USBC(),
-        AirPodsPro3()
+        AirPodsPro3(),
+        AirPodsMax2()
     )
 
     fun getModelByModelNumber(modelNumber: String): AirPodsBase? {

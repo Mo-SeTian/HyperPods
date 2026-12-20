@@ -19,6 +19,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import moe.chenxy.hyperpods.MainActivity
 import moe.chenxy.hyperpods.R
 import moe.chenxy.hyperpods.pods.NoiseControlMode
@@ -43,6 +47,7 @@ import moe.chenxy.hyperpods.utils.data.BatteryParams
 import moe.chenxy.hyperpods.utils.data.EarDetectionParams
 import moe.chenxy.hyperpods.utils.data.HyperPodsAction
 import moe.chenxy.hyperpods.utils.data.HyperPodsPrefsKey
+import moe.chenxy.hyperpods.utils.HeadGestureMediaAction
 import moe.chenxy.hyperpods.ui.components.DashboardNavigation
 import moe.chenxy.hyperpods.ui.components.ModuleWarningCard
 import moe.chenxy.hyperpods.ui.components.rememberModuleCheck
@@ -74,6 +79,7 @@ fun MainUI() {
 
     val mainTitle = remember { mutableStateOf("") }
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     val initialPolicy = remember(context) { AppPreferences.read(context) }
     val earDetectionEnable = remember { mutableStateOf(initialPolicy.earDetection) }
@@ -87,6 +93,10 @@ fun MainUI() {
     var conversationPhoneVolume by remember { mutableStateOf(initialPolicy.conversationVolume) }
     var conversationPauseMedia by remember { mutableStateOf(initialPolicy.conversationPauseMedia) }
     var headGestures by remember { mutableStateOf(initialPolicy.headGestures) }
+    var headGestureMedia by remember { mutableStateOf(initialPolicy.headGestureMedia) }
+    var headGestureMediaScreenOffPause by remember { mutableStateOf(initialPolicy.headGestureMediaScreenOffPause) }
+    var headGestureNod by remember { mutableIntStateOf(initialPolicy.headGestureNod) }
+    var headGestureShake by remember { mutableIntStateOf(initialPolicy.headGestureShake) }
     var lowBatterySettings by remember { mutableStateOf(initialPolicy.lowBattery) }
     var diagnostics by remember { mutableStateOf<Bundle?>(null) }
     val personlizedVolume = remember { mutableStateOf(false) }
@@ -104,7 +114,7 @@ fun MainUI() {
     val ancMode = remember { mutableStateOf<NoiseControlMode?>(null) }
     val microphoneMode = remember { mutableStateOf(0) }
 
-    DisposableEffect(context) {
+    DisposableEffect(context, lifecycle) {
         val broadcastReceiver = object : BroadcastReceiver() {
             override fun onReceive(p0: Context?, p1: Intent?) {
                 if (!HyperPodsBroadcasts.isTrusted(context, this, HyperPodsBroadcasts.BLUETOOTH)) return
@@ -199,7 +209,7 @@ fun MainUI() {
             }
         }
 
-        context.registerReceiver(broadcastReceiver, IntentFilter().apply {
+        val filter = IntentFilter().apply {
             this.addAction(HyperPodsAction.ACTION_PODS_ANC_CHANGED)
             this.addAction(HyperPodsAction.ACTION_EAR_DETECTION_STATUS_CHANGED)
             this.addAction(HyperPodsAction.ACTION_PODS_BATTERY_CHANGED)
@@ -208,12 +218,28 @@ fun MainUI() {
             this.addAction(HyperPodsAction.ACTION_PODS_SETTINGS_STATE)
             this.addAction(HyperPodsAction.ACTION_PODS_SETTING_RESULT)
             this.addAction(HyperPodsAction.ACTION_PODS_DIAGNOSTICS)
-        }, Context.RECEIVER_EXPORTED)
-
-        AppPreferences.publish(context, AppPreferences.read(context))
-        HyperPodsBroadcasts.send(context, Intent(HyperPodsAction.ACTION_PODS_UI_INIT), HyperPodsBroadcasts.BLUETOOTH)
+        }
+        var registered = false
+        fun register() {
+            if (registered) return
+            context.registerReceiver(broadcastReceiver, filter, Context.RECEIVER_EXPORTED)
+            registered = true
+            AppPreferences.publish(context, AppPreferences.read(context))
+            HyperPodsBroadcasts.send(context, Intent(HyperPodsAction.ACTION_PODS_UI_INIT), HyperPodsBroadcasts.BLUETOOTH)
+        }
+        fun unregister() {
+            if (!registered) return
+            runCatching { context.unregisterReceiver(broadcastReceiver) }
+            registered = false
+        }
+        val observer = LifecycleEventObserver { _, _ ->
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) register() else unregister()
+        }
+        lifecycle.addObserver(observer)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) register()
         onDispose {
-            context.unregisterReceiver(broadcastReceiver)
+            lifecycle.removeObserver(observer)
+            unregister()
             currentPodsInfo = null
         }
     }
@@ -316,14 +342,14 @@ fun MainUI() {
                 onNoiseCancellationSingleAirPodChange(it)
             },
             noiseCancellationSingleAirPod = noiseCancellationSingleAirPod.value,
-            settings = settings.toMap(), pendingSettings = pendingSettings,
+            settings = settings, pendingSettings = pendingSettings,
             customEqState = customEqState,
             onCustomEqChange = { value, session ->
                 HyperPodsBroadcasts.send(context, Intent(HyperPodsAction.ACTION_PODS_SETTINGS_CHANGED)
                     .putExtra("key", PodsSettings.CUSTOM_EQ).putExtra("custom_eq", value)
                     .putExtra("session", session), HyperPodsBroadcasts.BLUETOOTH)
             },
-            settingFeedback = settingFeedback.toMap(),
+            settingFeedback = settingFeedback,
             lowBatterySettings = lowBatterySettings,
             onLowBatterySettingsChange = {
                 if (savePolicy(AppPreferences.read(context).copy(lowBattery = it))) lowBatterySettings = it
@@ -336,6 +362,23 @@ fun MainUI() {
             headGestures = headGestures,
             onHeadGesturesChange = {
                 if (savePolicy(AppPreferences.read(context).copy(headGestures = it))) headGestures = it
+            },
+            headGestureMedia = headGestureMedia,
+            onHeadGestureMediaChange = {
+                if (savePolicy(AppPreferences.read(context).copy(headGestureMedia = it))) headGestureMedia = it
+            },
+            headGestureMediaScreenOffPause = headGestureMediaScreenOffPause,
+            onHeadGestureMediaScreenOffPauseChange = {
+                if (savePolicy(AppPreferences.read(context).copy(headGestureMediaScreenOffPause = it)))
+                    headGestureMediaScreenOffPause = it
+            },
+            headGestureNod = headGestureNod,
+            onHeadGestureNodChange = {
+                if (savePolicy(AppPreferences.read(context).copy(headGestureNod = it))) headGestureNod = it
+            },
+            headGestureShake = headGestureShake,
+            onHeadGestureShakeChange = {
+                if (savePolicy(AppPreferences.read(context).copy(headGestureShake = it))) headGestureShake = it
             },
             onConversationPhoneVolumeChange = {
                 if (savePolicy(AppPreferences.read(context).copy(conversationVolume = it))) conversationPhoneVolume = it
@@ -390,6 +433,14 @@ fun AppHorizontalPager(
     onConversationPauseMediaChange: (Boolean) -> Unit = {},
     headGestures: Boolean = false,
     onHeadGesturesChange: (Boolean) -> Unit = {},
+    headGestureMedia: Boolean = false,
+    onHeadGestureMediaChange: (Boolean) -> Unit = {},
+    headGestureMediaScreenOffPause: Boolean = false,
+    onHeadGestureMediaScreenOffPauseChange: (Boolean) -> Unit = {},
+    headGestureNod: Int = HeadGestureMediaAction.PLAY_PAUSE.id,
+    onHeadGestureNodChange: (Int) -> Unit = {},
+    headGestureShake: Int = HeadGestureMediaAction.NEXT.id,
+    onHeadGestureShakeChange: (Int) -> Unit = {},
     onAllowOffChange: (Boolean) -> Unit = {},
     onSettingChange: (String, Int) -> Unit = { _, _ -> },
     diagnostics: Bundle? = null,
@@ -419,6 +470,11 @@ fun AppHorizontalPager(
                                 lowBatterySettings = lowBatterySettings, onLowBatterySettingsChange = onLowBatterySettingsChange,
                                 onConversationPhoneVolumeChange = onConversationPhoneVolumeChange,
                                 headGestures = headGestures, onHeadGesturesChange = onHeadGesturesChange,
+                                headGestureMedia = headGestureMedia, onHeadGestureMediaChange = onHeadGestureMediaChange,
+                                headGestureMediaScreenOffPause = headGestureMediaScreenOffPause,
+                                onHeadGestureMediaScreenOffPauseChange = onHeadGestureMediaScreenOffPauseChange,
+                                headGestureNod = headGestureNod, onHeadGestureNodChange = onHeadGestureNodChange,
+                                headGestureShake = headGestureShake, onHeadGestureShakeChange = onHeadGestureShakeChange,
                                 onSettingChange = onSettingChange, diagnostics = diagnostics,
                                 customEqState = customEqState, onCustomEqChange = onCustomEqChange,
                                 padding = padding,

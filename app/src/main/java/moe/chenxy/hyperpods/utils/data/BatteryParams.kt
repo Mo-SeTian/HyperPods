@@ -22,7 +22,9 @@ data class PodBatteryParams (
 data class BatteryParams(
     var left: PodBatteryParams? = null,
     var right: PodBatteryParams? = null,
-    var case: PodBatteryParams? = null
+    var case: PodBatteryParams? = null,
+    /** AirPods Max report one battery; it is mirrored onto both sides for older callers. */
+    var singleBattery: Boolean = false
 ) : Parcelable
 
 @SuppressLint("UnsafeOptInUsageError")
