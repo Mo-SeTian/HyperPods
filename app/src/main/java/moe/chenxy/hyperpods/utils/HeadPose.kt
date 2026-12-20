@@ -7,8 +7,6 @@
  */
 package moe.chenxy.hyperpods.utils
 
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.abs
 
 /** Reverse-engineered relative estimates, not calibrated physical Euler angles.
@@ -31,10 +29,10 @@ class HeadPose {
     }
 
     fun process(packet: ByteArray): Sample? {
-        val motion = HeadGestureDetector.orientation(packet) ?: return null
-        val data = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
-        val o2 = data.getShort(45).toInt()
-        val o3 = data.getShort(47).toInt()
+        val motion = HeadTrackingCodec.parseMotion(packet) ?: return null
+        if (abs(motion.horizontal) > 6000 || abs(motion.vertical) > 6000) return null
+        val o2 = motion.rotationB
+        val o3 = motion.rotationC
         if (previous?.let { abs(o2 - it.first) > 32768 || abs(o3 - it.second) > 32768 } == true) {
             // The reverse-engineered fields are not proven cyclic Euler angles.
             // Recalibrate on a signed-boundary discontinuity, rather than inventing a wrap formula.

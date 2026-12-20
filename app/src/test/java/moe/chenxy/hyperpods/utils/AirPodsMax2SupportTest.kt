@@ -20,9 +20,15 @@ class AirPodsMax2SupportTest {
             Capability.LISTENING_MODE,
             Capability.CONVERSATION_AWARENESS,
             Capability.ADAPTIVE_AUDIO,
-            Capability.ADAPTIVE_VOLUME
+            Capability.ADAPTIVE_VOLUME,
+            Capability.HEAD_GESTURES
         ), model.capabilities)
-        assertEquals(setOf(1, 2, 3, 4), PodsSettings.allowedNoiseModes(model, emptyMap()))
+        assertTrue(PodsSettings.supports(Key.ALLOW_OFF_OPTION, model))
+        assertEquals(setOf(2, 3, 4), PodsSettings.allowedNoiseModes(model, emptyMap()))
+        assertEquals(setOf(2, 3, 4), PodsSettings.allowedNoiseModes(model, mapOf(Key.ALLOW_OFF_OPTION to 2)))
+        assertEquals(setOf(1, 2, 3, 4), PodsSettings.allowedNoiseModes(model, mapOf(Key.ALLOW_OFF_OPTION to 1)))
+        assertFalse(PodsSettings.validValue(PodsSettings.NOISE_MODE, 1, model, emptyMap()))
+        assertTrue(PodsSettings.validValue(PodsSettings.NOISE_MODE, 1, model, mapOf(Key.ALLOW_OFF_OPTION to 1)))
         for (key in listOf(Key.PERSONLIZED_VOLUME, Key.CONVERSATION_AWARENESS)) {
             for (value in 1..2) assertTrue(PodsSettings.validValue(key, value, model, emptyMap()))
         }
@@ -42,5 +48,7 @@ class AirPodsMax2SupportTest {
         assertFalse(PodsSettings.supports(Key.ADJUST_VOLUME_BY_SWIPER, model))
         assertFalse(PodsSettings.supports(Key.SWIPE_SPEED, model))
         assertFalse(PodsSettings.supports(Key.SLEEP_DETECTION, model))
+        assertTrue(PodsSettings.supports(Key.ALLOW_OFF_OPTION, model))
+        assertTrue(PodsSettings.supports(Key.LISTENING_MODE_BYTE, model))
     }
 }

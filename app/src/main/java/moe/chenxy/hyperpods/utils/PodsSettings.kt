@@ -58,7 +58,10 @@ object PodsSettings {
             Key.SLEEP_DETECTION -> Capability.SLEEP_DETECTION in model.capabilities
             Key.ADAPTIVE_AUDIO_LEVEL -> Capability.ADAPTIVE_AUDIO in model.capabilities
             Key.ADJUST_VOLUME_BY_SWIPER -> Capability.SWIPE_FOR_VOLUME in model.capabilities
-            Key.ALLOW_OFF_OPTION -> Capability.LOUD_SOUND_REDUCTION in model.capabilities
+            // Over-ear headsets support the Off setting but do not have the
+            // loud-sound-reduction capability that used to gate it.
+            Key.ALLOW_OFF_OPTION -> Capability.LISTENING_MODE in model.capabilities &&
+                (Capability.LOUD_SOUND_REDUCTION in model.capabilities || model.isOverEar)
             // PodTide's A3454 profile has no microphone-side setting; headset
             // reports would not contain it and the write would be ignored.
             Key.MICROPHONE_MODE -> !model.isOverEar
@@ -71,12 +74,13 @@ object PodsSettings {
     }
 
     fun allowedNoiseModes(model: AirPodsBase?, values: Map<String, Int>): Set<Int> {
-        if (!supports(NOISE_MODE, model)) return emptySet()
+        val actual = model ?: return emptySet()
+        if (!supports(NOISE_MODE, actual)) return emptySet()
         return buildSet {
-            if (Capability.LOUD_SOUND_REDUCTION !in model!!.capabilities || values[Key.ALLOW_OFF_OPTION] == 1) add(1)
+            if (!supports(Key.ALLOW_OFF_OPTION, actual) || values[Key.ALLOW_OFF_OPTION] == 1) add(1)
             add(2)
             add(3)
-            if (Capability.ADAPTIVE_AUDIO in model.capabilities) add(4)
+            if (Capability.ADAPTIVE_AUDIO in actual.capabilities) add(4)
         }
     }
 

@@ -5,6 +5,7 @@ package moe.chenxy.hyperpods.utils
 class HeadTrackingStream(private val send: (start: Boolean) -> Boolean) {
     enum class Owner { CALL, PREVIEW }
     private var owner: Owner? = null
+    val active: Boolean get() = owner != null
     private var interrupted: (() -> Unit)? = null
     var stopPending = false
         private set

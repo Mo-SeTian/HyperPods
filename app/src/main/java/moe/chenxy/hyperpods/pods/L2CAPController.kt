@@ -38,6 +38,7 @@ import moe.chenxy.hyperpods.utils.AACPWriter
 import moe.chenxy.hyperpods.utils.AppPreferences
 import moe.chenxy.hyperpods.utils.AirPods5WCC
 import moe.chenxy.hyperpods.utils.AirPodsInstance
+import moe.chenxy.hyperpods.utils.AirPodsMax2
 import moe.chenxy.hyperpods.utils.MediaControl
 import moe.chenxy.hyperpods.utils.HeadGestureCalls
 import moe.chenxy.hyperpods.utils.HeadTrackingStream
@@ -46,6 +47,7 @@ import moe.chenxy.hyperpods.utils.Capability
 import moe.chenxy.hyperpods.utils.PodsSettings
 import moe.chenxy.hyperpods.utils.PodsIslandData
 import moe.chenxy.hyperpods.utils.AirPodsModels
+import moe.chenxy.hyperpods.utils.HeadTrackingCodec
 import moe.chenxy.hyperpods.utils.ConversationVolume
 import moe.chenxy.hyperpods.utils.ConversationMedia
 import moe.chenxy.hyperpods.utils.DiagnosticsHistory
@@ -162,10 +164,18 @@ object L2CAPController {
     private var lowBatterySettings = LowBatterySettings()
     private var headGestures = false
     private var headGestureCalls: HeadGestureCalls? = null
+    private var lastHeadTrackingService: Int? = null
     private val headTrackingStream = HeadTrackingStream { start ->
         val manager = aacpManager
-        val sent = manager?.sendDataPacket(if (start) manager.createAlternateStartHeadTrackingPacket()
-            else manager.createAlternateStopHeadTrackingPacket()) == true
+        val service = manager?.headTrackingServiceId ?: 16
+        val sent = manager?.sendDataPacket(if (start) manager.createAlternateStartHeadTrackingPacket(service)
+            else manager.createAlternateStopHeadTrackingPacket(service)) == true
+        if (sent && start) {
+            lastHeadTrackingService = service
+            if (needsDynamicHeadTrackingService() && manager?.headTrackingServiceId == null) {
+                manager?.sendSensorDescriptorsRequest()
+            }
+        }
         if (!sent) Log.w(TAG, "Head-tracking stream command was not sent")
         if (!sent && !start) recoverHeadTrackingStop()
         sent
@@ -224,12 +234,18 @@ object L2CAPController {
         headGestureCalls?.close()
         headGestureCalls = null
         headTrackingStream.reset()
+        lastHeadTrackingService = null
+        HeadTrackingCodec.reset()
         headPreview.tick(SystemClock.elapsedRealtime())
         headStopRetryJob?.cancel()
         headStopRetryJob = null
         headPreviewWatchdog?.cancel()
         headPreviewWatchdog = null
     }
+
+    /** Max 2 firmware can move devmotion6 to a service ID advertised over 0x0017. */
+    private fun needsDynamicHeadTrackingService() =
+        currentPodsInfo?.modelNumber?.let(AirPodsModels::getModelByModelNumber) is AirPodsMax2
 
     private fun headTrackingSupported() = currentPodsInfo?.modelNumber?.let(AirPodsModels::getModelByModelNumber)
         ?.capabilities?.contains(Capability.HEAD_GESTURES) == true
@@ -1301,6 +1317,15 @@ object L2CAPController {
         }
 
         override fun onHeadTrackingReceived(headTracking: ByteArray) {
+            val manager = aacpManager ?: return
+            val discovered = manager.headTrackingServiceId
+            if (headTrackingStream.active && discovered != null && discovered != lastHeadTrackingService) {
+                lastHeadTrackingService?.takeIf { it != discovered }?.let {
+                    manager.sendDataPacket(manager.createAlternateStopHeadTrackingPacket(it))
+                }
+                lastHeadTrackingService = discovered
+                manager.sendDataPacket(manager.createAlternateStartHeadTrackingPacket(discovered))
+            }
             headGestureCalls?.onPacket(headTracking)
             headPreview.onPacket(headTracking, SystemClock.elapsedRealtime())
         }

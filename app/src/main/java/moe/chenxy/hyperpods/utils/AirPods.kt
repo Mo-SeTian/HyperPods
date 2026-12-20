@@ -272,7 +272,8 @@ class AirPodsMax2: AirPodsBase(
         Capability.LISTENING_MODE,
         Capability.CONVERSATION_AWARENESS,
         Capability.ADAPTIVE_AUDIO,
-        Capability.ADAPTIVE_VOLUME
+        Capability.ADAPTIVE_VOLUME,
+        Capability.HEAD_GESTURES
     ),
     formFactor = FormFactor.OVER_EAR
 )

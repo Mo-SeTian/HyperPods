@@ -336,6 +336,15 @@ class AACPManager(val socket: BluetoothSocket, private val writer: ((ByteArray) 
 
     private var callback: PacketCallback? = null
 
+    init {
+        // Every control session starts without a discovered devmotion6 service.
+        HeadTrackingCodec.reset()
+    }
+
+    /** Dynamic devmotion6 service advertised by the current headset, if known. */
+    val headTrackingServiceId: Int? get() = HeadTrackingCodec.discoveredMotionService
+    val headTrackingAdvertisedServices: Set<Int> get() = HeadTrackingCodec.advertisedServices
+
     enum class InitializationStage { HANDSHAKE, FEATURES, STATUS }
     var initializationStage = InitializationStage.HANDSHAKE
         private set
@@ -576,7 +585,10 @@ class AACPManager(val socket: BluetoothSocket, private val writer: ((ByteArray) 
             }
 
             Opcodes.HEADTRACKING -> {
-                require(packet.size >= 70)
+                // Metadata packets can be short; newer H2 firmware also uses this
+                // opcode for descriptor replies and variable-length motion blocks.
+                require(packet.size >= 10)
+                HeadTrackingCodec.observeMetadata(packet)
                 callback?.onHeadTrackingReceived(packet)
             }
 
@@ -756,7 +768,8 @@ class AACPManager(val socket: BluetoothSocket, private val writer: ((ByteArray) 
         return opcode + data
     }
 
-    fun createAlternateStartHeadTrackingPacket(): ByteArray {
+    fun createAlternateStartHeadTrackingPacket(service: Int = 16): ByteArray {
+        require(service in 1..127)
         val opcode = byteArrayOf(Opcodes.HEADTRACKING, 0x00)
         val data = byteArrayOf(
             0x00,
@@ -770,7 +783,7 @@ class AACPManager(val socket: BluetoothSocket, private val writer: ((ByteArray) 
             0x42,
             0x0B,
             0x08,
-            0x10,
+            service.toByte(),
             0x10,
             0x02,
             0x1A,
@@ -818,7 +831,8 @@ class AACPManager(val socket: BluetoothSocket, private val writer: ((ByteArray) 
         return opcode + data
     }
 
-    fun createAlternateStopHeadTrackingPacket(): ByteArray {
+    fun createAlternateStopHeadTrackingPacket(service: Int = 16): ByteArray {
+        require(service in 1..127)
         val opcode = byteArrayOf(Opcodes.HEADTRACKING, 0x00)
         val data = byteArrayOf(
             0x00,
@@ -832,7 +846,7 @@ class AACPManager(val socket: BluetoothSocket, private val writer: ((ByteArray) 
             0x42,
             0x0B,
             0x08,
-            0x10,
+            service.toByte(),
             0x10,
             0x02,
             0x1A,
@@ -845,6 +859,10 @@ class AACPManager(val socket: BluetoothSocket, private val writer: ((ByteArray) 
         )
         return opcode + data
     }
+
+    /** Ask the headset to advertise its RTBuddy sensor service IDs. */
+    fun sendSensorDescriptorsRequest(): Boolean =
+        sendPacket(HeadTrackingCodec.allDescriptorsRequest())
 
     fun sendRename(name: String): Boolean {
         return sendDataPacket(createRenamePacket(name))
@@ -1311,6 +1329,7 @@ class AACPManager(val socket: BluetoothSocket, private val writer: ((ByteArray) 
         oldConnectedDevices = listOf()
         connectedDevices = listOf()
         audioSource = null
+        HeadTrackingCodec.reset()
     }
 
     fun parseInformationPacket(packet: ByteArray): AirPodsInformation {

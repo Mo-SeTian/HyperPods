@@ -9,8 +9,6 @@
  */
 package moe.chenxy.hyperpods.utils
 
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -25,10 +23,8 @@ class HeadGestureDetector {
 
     companion object {
         fun orientation(packet: ByteArray): Orientation? {
-            if (packet.size < 70 || !packet.take(6).toByteArray()
-                    .contentEquals(byteArrayOf(4, 0, 4, 0, 0x17, 0))) return null
-            val data = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
-            return Orientation(data.getShort(51).toInt(), data.getShort(53).toInt())
+            val motion = HeadTrackingCodec.parseMotion(packet) ?: return null
+            return Orientation(motion.horizontal, motion.vertical)
                 .takeIf { abs(it.horizontal) <= 6000 && abs(it.vertical) <= 6000 }
         }
     }

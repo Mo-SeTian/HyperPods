@@ -1,0 +1,259 @@
+/*
+ * Head tracking packet handling adapted from PodTide's BuddySensorCodec.
+ * Copyright (C) 2026 PodTide contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This program is free software, distributed without any warranty; you may
+ * redistribute it and/or modify it under the terms of the GNU General Public
+ * License, version 3 or (at your option) any later version. See
+ * <https://www.gnu.org/licenses/>.
+ */
+package moe.chenxy.hyperpods.utils
+
+/**
+ * RTBuddy SensorDataWX (`0x00100000`) head-tracking codec over AAP opcode `0x0017`.
+ *
+ * Newer H2 firmware (AirPods Max 2, AirPods 5 and later) does not hardcode the
+ * `devmotion6` service to 14/16. The service is advertised in FIELD_DESCRIPTOR
+ * (5) and may be requested with the AllDescriptorsRequest payload.
+ *
+ * Older firmware can keep using the legacy fixed offsets. The protobuf parser
+ * reads the motion fields relative to the actual field payload, so variable
+ * protobuf envelopes do not move the signed axes.
+ */
+object HeadTrackingCodec {
+    private const val FIELD_SENSOR_STREAM = 3
+    private const val FIELD_DESCRIPTOR = 5
+    private const val FIELD_COMMAND = 7
+    private const val FIELD_START_ACK = 9
+    private const val FIELD_COMMAND_ACK = 12
+    private const val MIN_MOTION_PAYLOAD_SIZE = 32
+    private const val LEGACY_MOTION_PAYLOAD_SIZE = 58
+    private val HEART_RATE_SERVICES = setOf(19, 20, 84)
+    private val KNOWN_FALLBACK_MOTION_SERVICES = setOf(6, 14, 15, 16)
+    private val SENSOR_WX_PREFIX = byteArrayOf(4, 0, 4, 0, 0x17, 0, 0, 0, 0x10, 0)
+    private val LEGACY_PREFIX = byteArrayOf(4, 0, 4, 0, 0x17, 0)
+
+    /** Discovered `devmotion6` service ID. Cleared for every new control session. */
+    @Volatile var discoveredMotionService: Int? = null
+        private set
+
+    /** Services advertised by FIELD_DESCRIPTOR in this session, for diagnostics. */
+    @Volatile var advertisedServices: Set<Int> = emptySet()
+        private set
+
+    data class Metadata(
+        val advertisedServices: Set<Int> = emptySet(),
+        val motionServiceId: Int? = null,
+        val ackServices: List<Int> = emptyList(),
+    )
+
+    data class Motion(
+        val horizontal: Int,
+        val vertical: Int,
+        val rotationB: Int,
+        val rotationC: Int,
+    )
+
+    fun reset() {
+        discoveredMotionService = null
+        advertisedServices = emptySet()
+    }
+
+    /** SensorDataWX `AllDescriptorsRequest` (protobuf field 4 empty message). */
+    fun allDescriptorsRequest(): ByteArray =
+        byteArrayOf(4, 0, 4, 0, 0x17, 0, 0, 0, 0x10, 0, 2, 0, 0x22, 0)
+
+    /**
+     * Parses FIELD_DESCRIPTOR (5) and ACK metadata from a 0x0017 packet.
+     * Updates the session's discovered service and advertised-service set.
+     */
+    fun observeMetadata(raw: ByteArray): Metadata? {
+        if (!hasPrefix(raw, SENSOR_WX_PREFIX)) return null
+        val top = sensorWxFields(raw) ?: return null
+        val advertised = linkedSetOf<Int>()
+        var motionService: Int? = null
+        val acks = mutableListOf<Int>()
+
+        for (field in top) {
+            val bytes = field.bytes ?: continue
+            when (field.number) {
+                FIELD_DESCRIPTOR -> {
+                    val nested = fields(bytes) ?: continue
+                    val service = nested.lastOrNull { it.number == 1 }?.integer?.toInt() ?: continue
+                    val descriptor = nested.lastOrNull { it.number == 2 }?.bytes ?: continue
+                    if (service in 1..127) {
+                        advertised += service
+                        if (isMotionDescriptor(descriptor)) motionService = service
+                    }
+                }
+
+                FIELD_START_ACK, FIELD_COMMAND_ACK -> {
+                    val nested = fields(bytes) ?: continue
+                    val service = nested.lastOrNull { it.number == 1 }?.integer?.toInt() ?: continue
+                    if (service in 1..127) acks += service
+                }
+            }
+        }
+
+        if (advertised.isNotEmpty()) advertisedServices = advertisedServices + advertised
+        motionService?.let { discoveredMotionService = it }
+        if (advertised.isEmpty() && motionService == null && acks.isEmpty()) return null
+        return Metadata(advertised, motionService, acks)
+    }
+
+    /**
+     * Decodes a sensor packet using the dynamically discovered service when
+     * known, otherwise PodTide's known legacy services and exact 58-byte block.
+     * FIELD_SENSOR_STREAM (3) is accepted regardless of service.
+     */
+    fun parseMotion(raw: ByteArray): Motion? {
+        if (hasPrefix(raw, SENSOR_WX_PREFIX)) {
+            val top = sensorWxFields(raw) ?: return null
+            val expectedService = discoveredMotionService?.takeIf { it in 1..127 }
+
+            val command = top.lastOrNull { it.number == FIELD_COMMAND }?.bytes
+            if (command != null) {
+                val nested = fields(command)
+                val service = nested?.lastOrNull { it.number == 1 }?.integer?.toInt()
+                val payload = nested?.lastOrNull { it.number == 3 }?.bytes
+                if (service != null && payload != null && service in 1..127 &&
+                    service !in HEART_RATE_SERVICES) {
+                    val matches = if (expectedService != null) {
+                        service == expectedService && payload.size >= MIN_MOTION_PAYLOAD_SIZE
+                    } else {
+                        service in KNOWN_FALLBACK_MOTION_SERVICES &&
+                            payload.size == LEGACY_MOTION_PAYLOAD_SIZE
+                    }
+                    if (matches) return sampleFromMotionBlock(payload)
+                }
+            }
+
+            val streamPayload = top.lastOrNull { it.number == FIELD_SENSOR_STREAM }?.bytes
+            if (streamPayload != null && streamPayload.size >= MIN_MOTION_PAYLOAD_SIZE) {
+                return sampleFromMotionBlock(streamPayload)
+            }
+            return null
+        }
+
+        // Keep accepting the older fixed-offset packets used by previous HyperPods
+        // builds (and the test suite). SensorDataWX packets never fall through here.
+        if (raw.size >= 70 && raw.copyOfRange(0, LEGACY_PREFIX.size).contentEquals(LEGACY_PREFIX)) {
+            return Motion(
+                horizontal = i16(raw, 51),
+                vertical = i16(raw, 53),
+                rotationB = i16(raw, 45),
+                rotationC = i16(raw, 47),
+            )
+        }
+        return null
+    }
+
+    private fun sampleFromMotionBlock(payload: ByteArray): Motion = Motion(
+        horizontal = i16(payload, 28),
+        vertical = i16(payload, 30),
+        rotationB = i16(payload, 22),
+        rotationC = i16(payload, 24),
+    )
+
+    private data class Field(val number: Int, val integer: Long? = null, val bytes: ByteArray? = null)
+
+    /**
+     * Parses SensorDataWX protobuf fields starting at byte 12. Supports both
+     * declaredLength == protobuf.size and declaredLength == protobuf.size + 2
+     * (firmware variants that include the 2-byte 0x0010 log type).
+     */
+    private fun sensorWxFields(raw: ByteArray): List<Field>? {
+        if (raw.size < 12) return null
+        val declared = u16Le(raw, 10)
+        if (declared <= 0 || declared > 4_098) return null
+
+        val available = raw.size - 12
+        if (declared <= 4_096 && declared <= available) {
+            fields(raw.copyOfRange(12, 12 + declared))?.let { return it }
+        }
+        val adjusted = declared - 2
+        if (adjusted in 1..4_096 && adjusted <= available) {
+            fields(raw.copyOfRange(12, 12 + adjusted))?.let { return it }
+        }
+        return null
+    }
+
+    private fun isMotionDescriptor(descriptor: ByteArray): Boolean {
+        if (descriptor.isEmpty()) return false
+        val ascii = String(descriptor, Charsets.ISO_8859_1).lowercase()
+        if (ascii.contains("devmotion") || ascii.contains("motion6")) return true
+        if (descriptor.size < 14) return false
+        val utf16Le = buildString(descriptor.size / 2) {
+            var i = 0
+            while (i + 1 < descriptor.size) {
+                val code = (descriptor[i].toInt() and 0xFF) or
+                    ((descriptor[i + 1].toInt() and 0xFF) shl 8)
+                append(code.toChar())
+                i += 2
+            }
+        }.lowercase()
+        if (utf16Le.contains("devmotion") || utf16Le.contains("motion6")) return true
+        val utf16Be = buildString(descriptor.size / 2) {
+            var i = 0
+            while (i + 1 < descriptor.size) {
+                val code = ((descriptor[i].toInt() and 0xFF) shl 8) or
+                    (descriptor[i + 1].toInt() and 0xFF)
+                append(code.toChar())
+                i += 2
+            }
+        }.lowercase()
+        return utf16Be.contains("devmotion") || utf16Be.contains("motion6")
+    }
+
+    private fun hasPrefix(raw: ByteArray, prefix: ByteArray): Boolean {
+        if (raw.size < prefix.size) return false
+        for (i in prefix.indices) if (raw[i] != prefix[i]) return false
+        return true
+    }
+
+    private fun i16(data: ByteArray, offset: Int): Int =
+        ((data[offset].toInt() and 0xFF) or (data[offset + 1].toInt() shl 8)).toShort().toInt()
+
+    private fun u16Le(data: ByteArray, offset: Int): Int =
+        (data[offset].toInt() and 0xFF) or ((data[offset + 1].toInt() and 0xFF) shl 8)
+
+    /** Bounded protobuf parser: skips unknown wire types instead of assuming offsets. */
+    private fun fields(data: ByteArray): List<Field>? {
+        var offset = 0
+        fun readVarint(): Long? {
+            var result = 0L
+            for (index in 0..9) {
+                if (offset >= data.size) return null
+                val b = data[offset++].toInt() and 0xFF
+                if (index == 9 && b > 1) return null
+                result = result or ((b and 0x7F).toLong() shl (index * 7))
+                if (b and 0x80 == 0) return result
+            }
+            return null
+        }
+        val result = mutableListOf<Field>()
+        while (offset < data.size) {
+            val tag = readVarint() ?: return null
+            if (tag <= 0 || tag > Int.MAX_VALUE) return null
+            val number = (tag ushr 3).toInt()
+            if (number == 0) return null
+            when ((tag and 7).toInt()) {
+                0 -> result += Field(number, integer = readVarint() ?: return null)
+                1, 5 -> {
+                    val size = if (tag and 7 == 1L) 8 else 4
+                    if (size > data.size - offset) return null
+                    offset += size
+                }
+                2 -> {
+                    val size = readVarint() ?: return null
+                    if (size < 0 || size > data.size - offset) return null
+                    result += Field(number, bytes = data.copyOfRange(offset, offset + size.toInt()))
+                    offset += size.toInt()
+                }
+                else -> return null
+            }
+        }
+        return result
+    }
+}
