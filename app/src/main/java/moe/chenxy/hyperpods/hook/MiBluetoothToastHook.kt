@@ -73,48 +73,48 @@ object MiBluetoothToastHook : YukiBaseHooker(){
 
     @OptIn(ExperimentalEncodingApi::class)
     override fun onHook() {
+        // Notification updates are frequent; resolve and grant each content URI once
+        // per process. The grant persists across SystemUI notification rebuilds.
+        val uriCache = java.util.concurrent.ConcurrentHashMap<String, Uri>()
+
         fun getCaseMp4Uri(context: Context): Uri? {
-            val file = File(context.filesDir, "my_internal_files")
-            if (file.isDirectory || file.mkdirs()) {
-                val file2 = File(file, "airpods_gen3_case.mp4")
-                if (!file2.exists()) {
-                    file2.createNewFile()
-                    file2.writeBytes(Base64.decode(CASE_MP4_BASE64))
-                    file2.setReadable(true)
-                }
-                val uri = FileProvider.getUriForFile(
+            val directory = File(context.filesDir, "my_internal_files")
+            if (!directory.isDirectory && !directory.mkdirs()) return null
+            val file2 = File(directory, "airpods_gen3_case.mp4")
+            if (!file2.exists()) {
+                file2.createNewFile()
+                file2.writeBytes(Base64.decode(CASE_MP4_BASE64))
+                file2.setReadable(true)
+            }
+            uriCache["case"]?.let { return it }
+            val uri = FileProvider.getUriForFile(
+                context,
+                "com.xiaomi.bluetooth.fileprovider",
+                file2
+            )
+            context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            uriCache["case"] = uri
+            return uri
+        }
+
+        fun getResourcesUrl(context: Context, name: String): Uri? = try {
+            val file2 = File(File(context.filesDir, "my_internal_files"), "$name.mp4")
+            if (!file2.exists()) {
+                uriCache.remove(name)
+                null
+            } else {
+                uriCache[name] ?: FileProvider.getUriForFile(
                     context,
                     "com.xiaomi.bluetooth.fileprovider",
                     file2
-                )
-                context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                return uri
-            }
-            return null
-        }
-
-        fun getResourcesUrl(context: Context, name: String) : Uri? {
-            var uri: Uri? = null
-            try {
-                val file = File(context.filesDir, "my_internal_files")
-                if (file.exists()) {
-                    val str3 = "$name.mp4"
-                    val file2 = File(file, str3)
-                    if (file2.exists()) {
-                        uri = FileProvider.getUriForFile(
-                            context,
-                            "com.xiaomi.bluetooth.fileprovider",
-                            file2
-                        )
-                        context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
+                ).also { uri ->
+                    context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    uriCache[name] = uri
                 }
-            } catch (e: Exception) {
-                Log.e("Art_Chen", "getResourcesUrl failed! ", e)
             }
-            Log.d("Art_Chen", "getResourceUri uri = $uri")
-            return uri
-
+        } catch (e: Exception) {
+            Log.e("Art_Chen", "getResourcesUrl failed! ", e)
+            null
         }
 
         fun deleteIntent(context: Context, bluetoothDevice: BluetoothDevice): PendingIntent? {

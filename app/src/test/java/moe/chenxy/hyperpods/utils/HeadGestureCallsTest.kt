@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.os.PowerManager
 import android.os.SystemClock
 import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
@@ -40,6 +41,7 @@ class HeadGestureCallsTest {
     private val output = ByteArrayOutputStream()
     private val manager = AACPManager(socket)
     private val lock = Any()
+    private val power = mock(PowerManager::class.java)
     private lateinit var calls: HeadGestureCalls
     private lateinit var clock: MockedStatic<SystemClock>
     private var at = 0L
@@ -48,6 +50,8 @@ class HeadGestureCallsTest {
         `when`(context.getSystemService(TelephonyManager::class.java)).thenReturn(phone)
         `when`(context.getSystemService(TelecomManager::class.java)).thenReturn(telecom)
         `when`(context.getSystemService(SubscriptionManager::class.java)).thenReturn(subscriptions)
+        `when`(context.getSystemService(PowerManager::class.java)).thenReturn(power)
+        `when`(power.isInteractive).thenReturn(true)
         val first = mock(SubscriptionInfo::class.java)
         val second = mock(SubscriptionInfo::class.java)
         `when`(first.subscriptionId).thenReturn(1)
@@ -70,8 +74,10 @@ class HeadGestureCallsTest {
 
     private fun update(enabled: Boolean = true, supported: Boolean = true, worn: Boolean = true, current: AACPManager? = manager,
         mediaEnabled: Boolean = false, nodAction: Int = HeadGestureMediaAction.PLAY_PAUSE.id,
-        shakeAction: Int = HeadGestureMediaAction.NEXT.id, previewActive: Boolean = false) =
-        synchronized(lock) { calls.update(current, enabled, supported, worn, mediaEnabled, nodAction, shakeAction, previewActive) }
+        shakeAction: Int = HeadGestureMediaAction.NEXT.id, previewActive: Boolean = false,
+        mediaScreenOffPause: Boolean = false) =
+        synchronized(lock) { calls.update(current, enabled, supported, worn, mediaEnabled, nodAction, shakeAction,
+            previewActive, mediaScreenOffPause) }
 
     private fun withAudio(block: (AudioManager) -> Unit) {
         val audio = mock(AudioManager::class.java)
@@ -93,6 +99,12 @@ class HeadGestureCallsTest {
     private fun phoneChanged() {
         val intent = mock(Intent::class.java)
         `when`(intent.action).thenReturn(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+        receiver().onReceive(context, intent)
+    }
+
+    private fun screenChanged(action: String) {
+        val intent = mock(Intent::class.java)
+        `when`(intent.action).thenReturn(action)
         receiver().onReceive(context, intent)
     }
 
@@ -322,6 +334,18 @@ class HeadGestureCallsTest {
                 calls.mediaActionFor(HeadGestureDetector.Gesture.SHAKE))
             verify(audio, times(2)).dispatchMediaKeyEvent(any())
         }
+    }
+
+    @Test fun screenOffPauseStopsMediaAndScreenOnResumes() {
+        `when`(phone.callState).thenReturn(TelephonyManager.CALL_STATE_IDLE)
+        `when`(power.isInteractive).thenReturn(false)
+        update(enabled = false, mediaEnabled = true, mediaScreenOffPause = true)
+        assertEquals("screen_off", calls.state)
+        assertTrue(output.toByteArray().isEmpty())
+        `when`(power.isInteractive).thenReturn(true)
+        screenChanged(Intent.ACTION_SCREEN_ON)
+        assertEquals("starting", calls.state)
+        assertArrayEquals(manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket()), output.toByteArray())
     }
 
     @Test fun mediaOnlyCanTrackWithoutCallControlPermissions() {

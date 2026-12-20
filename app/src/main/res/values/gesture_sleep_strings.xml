@@ -29,4 +29,7 @@
     <string name="head_gestures_in_call">Paused during a phone call</string>
     <string name="head_gestures_media_confirm">Repeat the gesture to confirm</string>
     <string name="head_gestures_media_failed">Media control failed</string>
+    <string name="head_gestures_media_screen_off_title">Pause media gestures while screen is off</string>
+    <string name="head_gestures_media_screen_off_summary">When enabled, media gestures stop while the screen is off and resume when it turns on. Saves battery; call gestures still work while ringing.</string>
+    <string name="head_gestures_screen_off">Screen is off; media gestures are paused</string>
 </resources>

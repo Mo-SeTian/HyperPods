@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.PowerManager
 import android.os.SystemClock
 import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
@@ -41,6 +42,7 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
     private enum class Mode { CALL, MEDIA }
 
     private val detector = HeadGestureDetector()
+    private val powerManager = context.getSystemService(PowerManager::class.java)
     private var manager: AACPManager? = null
     private val stream = sharedStream ?: HeadTrackingStream { start ->
         manager?.let { it.sendDataPacket(if (start) it.createAlternateStartHeadTrackingPacket()
@@ -53,6 +55,8 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
     private var nodAction = HeadGestureMediaAction.PLAY_PAUSE.id
     private var shakeAction = HeadGestureMediaAction.NEXT.id
     private var previewActive = false
+    private var mediaScreenOffPause = false
+    private var screenOn = true
     private var registered = false
     private var tracking = false
     private var mode: Mode? = null
@@ -67,9 +71,16 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) = synchronized(lock) {
-            // This is a system-protected action. Read aggregate state afresh, not
+            if (!registered) return@synchronized
+            // These are system-protected actions. Read aggregate state afresh, not
             // per-SIM extras (or the phone number), and ignore duplicate broadcasts.
-            if (intent?.action == TelephonyManager.ACTION_PHONE_STATE_CHANGED && registered) refresh()
+            if (intent?.action == Intent.ACTION_SCREEN_ON || intent?.action == Intent.ACTION_SCREEN_OFF) {
+                if (!mediaScreenOffPause) return@synchronized
+                screenOn = intent.action == Intent.ACTION_SCREEN_ON
+                refresh()
+                return@synchronized
+            }
+            if (intent?.action == TelephonyManager.ACTION_PHONE_STATE_CHANGED) refresh()
         }
     }
 
@@ -106,7 +117,7 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
 
     fun update(manager: AACPManager?, enabled: Boolean, supported: Boolean, worn: Boolean,
         mediaEnabled: Boolean = false, nodAction: Int = 0, shakeAction: Int = 1,
-        previewActive: Boolean = false) {
+        previewActive: Boolean = false, mediaScreenOffPause: Boolean = false) {
         if (this.manager !== manager) {
             stop()
             handled = false
@@ -119,6 +130,8 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
         this.nodAction = HeadGestureMediaAction.fromId(nodAction)?.id ?: HeadGestureMediaAction.PLAY_PAUSE.id
         this.shakeAction = HeadGestureMediaAction.fromId(shakeAction)?.id ?: HeadGestureMediaAction.NEXT.id
         this.previewActive = previewActive
+        this.mediaScreenOffPause = mediaScreenOffPause
+        if (mediaScreenOffPause) screenOn = powerManager?.isInteractive != false
         val callReady = enabled && available()
         val mediaReady = mediaEnabled && mediaAvailable()
         val unavailable = when {
@@ -135,7 +148,11 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
         }
         if (!registered) {
             try {
-                context.registerReceiver(receiver, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED), Context.RECEIVER_EXPORTED)
+                context.registerReceiver(receiver, IntentFilter().apply {
+                    addAction(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                }, Context.RECEIVER_EXPORTED)
                 registered = true
             } catch (_: Exception) {
                 state("unavailable")
@@ -172,6 +189,11 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
             return
         }
         if (mediaEnabled && mediaAvailable()) {
+            if (mediaScreenOffPause && !screenOn) {
+                stop()
+                state("screen_off")
+                return
+            }
             if (previewActive || stream.currentOwner == HeadTrackingStream.Owner.PREVIEW) {
                 stop()
                 state("preview")
@@ -254,23 +276,29 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
 
     fun onPacket(packet: ByteArray) {
         if (!tracking) return
+        onMotion(HeadTrackingCodec.parseMotion(packet))
+    }
+
+    fun onMotion(motion: HeadTrackingCodec.Motion?, at: Long = SystemClock.elapsedRealtime()) {
+        if (!tracking) return
         val currentMode = mode ?: return
         when (currentMode) {
             Mode.CALL -> if (!enabled || !supported || !worn || !ringing()) {
                 refresh()
                 return
             }
-            Mode.MEDIA -> if (!mediaEnabled || !supported || !worn || previewActive) {
+            Mode.MEDIA -> if (!mediaEnabled || !supported || !worn || previewActive ||
+                (mediaScreenOffPause && !screenOn)) {
                 refresh()
                 return
             }
         }
-        val orientation = HeadGestureDetector.orientation(packet) ?: return
+        val orientation = HeadGestureDetector.orientation(motion) ?: return
         if (!receivedPose) {
             receivedPose = true
             state("tracking")
         }
-        val gesture = detector.process(orientation, SystemClock.elapsedRealtime()) ?: return
+        val gesture = detector.process(orientation, at) ?: return
         when (currentMode) {
             Mode.CALL -> handleCallGesture(gesture)
             Mode.MEDIA -> onMediaGesture(gesture)
@@ -296,7 +324,8 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
 
     internal fun onMediaGesture(gesture: HeadGestureDetector.Gesture) {
         if (!tracking || mode != Mode.MEDIA) return
-        if (previewActive || callState() != TelephonyManager.CALL_STATE_IDLE) {
+        if (previewActive || callState() != TelephonyManager.CALL_STATE_IDLE ||
+            (mediaScreenOffPause && !screenOn)) {
             refresh()
             return
         }

@@ -12,10 +12,18 @@ class DiagnosticsHistory : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action !in setOf(HyperPodsAction.ACTION_PODS_DIAGNOSTICS_RECORD, HyperPodsAction.ACTION_PODS_DIAGNOSTICS_EVENT) ||
             !HyperPodsBroadcasts.isTrusted(context, this, HyperPodsBroadcasts.BLUETOOTH)) return
-        val snapshot = intent.getBundleExtra("diagnostics") ?: return
-        if (intent.action == HyperPodsAction.ACTION_PODS_DIAGNOSTICS_EVENT)
+        if (intent.action == HyperPodsAction.ACTION_PODS_DIAGNOSTICS_EVENT) {
+            val batch = intent.getParcelableArrayListExtra("events", Bundle::class.java)
+            if (!batch.isNullOrEmpty()) {
+                appendAll(preferences(context), batch.mapNotNull(DiagnosticEvents::fromBundle))
+                return
+            }
+            val snapshot = intent.getBundleExtra("diagnostics") ?: return
             DiagnosticEvents.fromBundle(snapshot)?.let { append(preferences(context), it) }
-        else save(preferences(context), snapshot)
+            return
+        }
+        val snapshot = intent.getBundleExtra("diagnostics") ?: return
+        save(preferences(context), snapshot)
     }
 
     companion object {
@@ -46,8 +54,15 @@ class DiagnosticsHistory : BroadcastReceiver() {
         }
 
         @Synchronized
-        fun append(preferences: SharedPreferences, event: DiagnosticEvents.Event) {
-            val safe = DiagnosticEvents.create(event.at, event.kind, event.detail, event.setting) ?: return
+        fun append(preferences: SharedPreferences, event: DiagnosticEvents.Event) =
+            appendAll(preferences, listOf(event))
+
+        @Synchronized
+        fun appendAll(preferences: SharedPreferences, newEvents: List<DiagnosticEvents.Event>) {
+            val safe = newEvents.mapNotNull {
+                DiagnosticEvents.create(it.at, it.kind, it.detail, it.setting)
+            }
+            if (safe.isEmpty()) return
             preferences.edit().putString("events", DiagnosticEvents.encode(events(preferences) + safe)).apply()
         }
 

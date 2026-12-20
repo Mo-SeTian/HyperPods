@@ -28,9 +28,10 @@ class AppPreferencesTest {
 
     @Test fun allPolicyChoicesRoundTripWithoutResettingOtherSwitches() {
         assertEquals(snapshot, AppPreferences.decode(snapshot.encode()))
-        assertEquals(12, JSONObject(snapshot.encode()).length())
+        assertEquals(13, JSONObject(snapshot.encode()).length())
         assertEquals(snapshot.copy(headGestures = true), AppPreferences.decode(snapshot.copy(headGestures = true).encode()))
         val gestures = snapshot.copy(headGestureMedia = true,
+            headGestureMediaScreenOffPause = true,
             headGestureNod = HeadGestureMediaAction.VOLUME_UP.id,
             headGestureShake = HeadGestureMediaAction.VOLUME_DOWN.id)
         assertEquals(gestures, AppPreferences.decode(gestures.encode()))
@@ -45,6 +46,7 @@ class AppPreferencesTest {
     @Test fun mediaGestureFieldsDefaultForOldFilesAndRejectInvalidActions() {
         val old = JSONObject(snapshot.encode()).apply {
             remove(Key.HEAD_GESTURE_MEDIA)
+            remove(Key.HEAD_GESTURE_MEDIA_SCREEN_OFF_PAUSE)
             remove(Key.HEAD_GESTURE_NOD)
             remove(Key.HEAD_GESTURE_SHAKE)
         }.toString()
@@ -52,6 +54,8 @@ class AppPreferencesTest {
         assertNull(AppPreferences.decode(JSONObject(snapshot.encode()).put(Key.HEAD_GESTURE_NOD, 5).toString()))
         assertNull(AppPreferences.decode(JSONObject(snapshot.encode()).put(Key.HEAD_GESTURE_SHAKE, -1).toString()))
         assertNull(AppPreferences.decode(JSONObject(snapshot.encode()).put(Key.HEAD_GESTURE_MEDIA, "true").toString()))
+        assertNull(AppPreferences.decode(
+            JSONObject(snapshot.encode()).put(Key.HEAD_GESTURE_MEDIA_SCREEN_OFF_PAUSE, "true").toString()))
     }
 
     @Test fun conversationPauseRoundTripsAndOldFilesDefaultToOffWithoutResettingOtherPolicies() {

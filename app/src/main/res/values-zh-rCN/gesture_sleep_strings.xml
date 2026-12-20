@@ -29,4 +29,7 @@
     <string name="head_gestures_in_call">通话中，媒体手势已暂停</string>
     <string name="head_gestures_media_confirm">再重复一次动作以确认</string>
     <string name="head_gestures_media_failed">媒体控制发送失败</string>
+    <string name="head_gestures_media_screen_off_title">屏幕关闭时暂停媒体手势</string>
+    <string name="head_gestures_media_screen_off_summary">开启后，屏幕关闭期间停止媒体手势监听，亮屏后自动恢复。可省电；来电手势仍可在响铃时使用。</string>
+    <string name="head_gestures_screen_off">屏幕已关闭，媒体手势已暂停</string>
 </resources>

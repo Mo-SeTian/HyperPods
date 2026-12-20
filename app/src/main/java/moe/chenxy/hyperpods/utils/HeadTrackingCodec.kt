@@ -113,35 +113,9 @@ object HeadTrackingCodec {
      * known, otherwise PodTide's known legacy services and exact 58-byte block.
      * FIELD_SENSOR_STREAM (3) is accepted regardless of service.
      */
+    @Synchronized
     fun parseMotion(raw: ByteArray): Motion? {
-        if (hasPrefix(raw, SENSOR_WX_PREFIX)) {
-            sensorWxFields(raw)?.let { top ->
-                val expectedService = discoveredMotionService?.takeIf { it in 1..127 }
-
-                val command = top.lastOrNull { it.number == FIELD_COMMAND }?.bytes
-                if (command != null) {
-                    val nested = fields(command)
-                    val service = nested?.lastOrNull { it.number == 1 }?.integer?.toInt()
-                    val payload = nested?.lastOrNull { it.number == 3 }?.bytes
-                    if (service != null && payload != null && service in 1..127 &&
-                        service !in HEART_RATE_SERVICES) {
-                        val matches = if (expectedService != null) {
-                            service == expectedService && payload.size >= MIN_MOTION_PAYLOAD_SIZE
-                        } else {
-                            service in KNOWN_FALLBACK_MOTION_SERVICES &&
-                                payload.size == LEGACY_MOTION_PAYLOAD_SIZE
-                        }
-                        if (matches) return sampleFromMotionBlock(payload)
-                    }
-                }
-
-                val streamPayload = top.lastOrNull { it.number == FIELD_SENSOR_STREAM }?.bytes
-                if (streamPayload != null && streamPayload.size >= MIN_MOTION_PAYLOAD_SIZE) {
-                    return sampleFromMotionBlock(streamPayload)
-                }
-                return null
-            }
-        }
+        if (hasPrefix(raw, SENSOR_WX_PREFIX) && scanSensorWxFrame(raw)) return scanResult.motion
 
         if (hasPrefix(raw, REMOTE_HID_PREFIX)) {
             return decodeRemoteHidMotion(raw)
@@ -149,7 +123,7 @@ object HeadTrackingCodec {
 
         // Keep accepting the older fixed-offset packets used by previous HyperPods
         // builds (and the test suite). A valid SensorDataWX frame never reaches here.
-        if (raw.size >= 70 && raw.copyOfRange(0, LEGACY_PREFIX.size).contentEquals(LEGACY_PREFIX)) {
+        if (raw.size >= 70 && hasPrefix(raw, LEGACY_PREFIX)) {
             return Motion(
                 horizontal = i16(raw, 51),
                 vertical = i16(raw, 53),
@@ -158,6 +132,151 @@ object HeadTrackingCodec {
             )
         }
         return null
+    }
+
+    private class ProtoReader {
+        private var data = ByteArray(0)
+        private var limit = 0
+        var offset = 0
+        var valueStart = 0
+        var valueEnd = 0
+
+        fun reset(data: ByteArray, start: Int, end: Int) {
+            this.data = data
+            offset = start
+            limit = end
+        }
+
+        fun varint(): Long? {
+            var result = 0L
+            for (index in 0..9) {
+                if (offset >= limit) return null
+                val byte = data[offset++].toInt() and 0xFF
+                if (index == 9 && byte > 1) return null
+                result = result or ((byte and 0x7F).toLong() shl (index * 7))
+                if (byte and 0x80 == 0) return result
+            }
+            return null
+        }
+
+        fun lengthDelimited(): Boolean {
+            val length = varint() ?: return false
+            if (length < 0 || length > limit - offset) return false
+            valueStart = offset
+            valueEnd = offset + length.toInt()
+            offset = valueEnd
+            return true
+        }
+
+        fun skip(wireType: Int): Boolean = when (wireType) {
+            0 -> varint() != null
+            1 -> if (8 <= limit - offset) { offset += 8; true } else false
+            2 -> lengthDelimited()
+            5 -> if (4 <= limit - offset) { offset += 4; true } else false
+            else -> false
+        }
+    }
+
+    private class MotionScan {
+        var valid = false
+        var motion: Motion? = null
+    }
+
+    private val topReader = ProtoReader()
+    private val commandReader = ProtoReader()
+    private val scanResult = MotionScan()
+
+    /** Reads a SensorDataWX frame in place. The metadata-only fields keep using fields(). */
+    private fun scanSensorWxFrame(raw: ByteArray): Boolean {
+        if (raw.size < 12) return false
+        val declared = u16Le(raw, 10)
+        if (declared <= 0 || declared > 4_098) return false
+        val available = raw.size - 12
+        if (declared <= 4_096 && declared <= available) {
+            scanSensorWx(raw, 12, 12 + declared)
+            if (scanResult.valid) return true
+        }
+        val adjusted = declared - 2
+        if (adjusted in 1..4_096 && adjusted <= available) {
+            scanSensorWx(raw, 12, 12 + adjusted)
+            if (scanResult.valid) return true
+        }
+        return false
+    }
+
+    private fun scanSensorWx(raw: ByteArray, start: Int, end: Int) {
+        scanResult.valid = false
+        scanResult.motion = null
+        var commandStart = -1
+        var commandEnd = -1
+        var streamStart = -1
+        var streamEnd = -1
+        topReader.reset(raw, start, end)
+        while (topReader.offset < end) {
+            val tag = topReader.varint() ?: return
+            if (tag <= 0 || tag > Int.MAX_VALUE) return
+            val number = (tag ushr 3).toInt()
+            if (number == 0) return
+            val wireType = (tag and 7).toInt()
+            if (number == FIELD_COMMAND && wireType != 2) { commandStart = -1; commandEnd = -1 }
+            if (number == FIELD_SENSOR_STREAM && wireType != 2) { streamStart = -1; streamEnd = -1 }
+            when (wireType) {
+                0 -> if (topReader.varint() == null) return
+                2 -> {
+                    if (!topReader.lengthDelimited()) return
+                    when (number) {
+                        FIELD_COMMAND -> { commandStart = topReader.valueStart; commandEnd = topReader.valueEnd }
+                        FIELD_SENSOR_STREAM -> { streamStart = topReader.valueStart; streamEnd = topReader.valueEnd }
+                    }
+                }
+                else -> if (!topReader.skip(wireType)) return
+            }
+        }
+        scanResult.valid = true
+        val expectedService = discoveredMotionService?.takeIf { it in 1..127 }
+        if (commandStart >= 0) {
+            var service: Int? = null
+            var payloadStart = -1
+            var payloadEnd = -1
+            var commandValid = true
+            commandReader.reset(raw, commandStart, commandEnd)
+            while (commandReader.offset < commandEnd) {
+                val tag = commandReader.varint() ?: run { commandValid = false; break }
+                if (tag <= 0 || tag > Int.MAX_VALUE) { commandValid = false; break }
+                val number = (tag ushr 3).toInt()
+                if (number == 0) { commandValid = false; break }
+                val wireType = (tag and 7).toInt()
+                if (number == 1 && wireType != 0) service = null
+                if (number == 3 && wireType != 2) { payloadStart = -1; payloadEnd = -1 }
+                when (wireType) {
+                    0 -> {
+                        val value = commandReader.varint() ?: run { commandValid = false; break }
+                        if (number == 1) service = value.toInt()
+                    }
+                    2 -> {
+                        if (!commandReader.lengthDelimited()) { commandValid = false; break }
+                        if (number == 3) { payloadStart = commandReader.valueStart; payloadEnd = commandReader.valueEnd }
+                    }
+                    else -> if (!commandReader.skip(wireType)) { commandValid = false; break }
+                }
+            }
+            if (commandValid && service != null && payloadStart >= 0 && service in 1..127 &&
+                service !in HEART_RATE_SERVICES) {
+                val size = payloadEnd - payloadStart
+                val matches = if (expectedService != null) {
+                    service == expectedService && size >= MIN_MOTION_PAYLOAD_SIZE
+                } else {
+                    service in KNOWN_FALLBACK_MOTION_SERVICES && size == LEGACY_MOTION_PAYLOAD_SIZE
+                }
+                if (matches) {
+                    scanResult.motion = sampleFromMotionBlock(raw, payloadStart)
+                    return
+                }
+            }
+        }
+        if (streamStart >= 0 && streamEnd - streamStart >= MIN_MOTION_PAYLOAD_SIZE) {
+            scanResult.motion = sampleFromMotionBlock(raw, streamStart)
+        }
     }
 
     /** Apple RemoteHID input reports, used by older AirPods firmware. */

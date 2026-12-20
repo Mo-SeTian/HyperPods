@@ -32,6 +32,7 @@ object AppPreferences {
         val headGestures: Boolean = false,
         val conversationPauseMedia: Boolean = false,
         val headGestureMedia: Boolean = false,
+        val headGestureMediaScreenOffPause: Boolean = false,
         val headGestureNod: Int = 0,
         val headGestureShake: Int = 1,
     ) {
@@ -42,6 +43,7 @@ object AppPreferences {
             Key.CONVERSATION_PAUSE_MEDIA to conversationPauseMedia,
             Key.HEAD_GESTURES to headGestures,
             Key.HEAD_GESTURE_MEDIA to headGestureMedia,
+            Key.HEAD_GESTURE_MEDIA_SCREEN_OFF_PAUSE to headGestureMediaScreenOffPause,
             Key.HEAD_GESTURE_NOD to headGestureNod,
             Key.HEAD_GESTURE_SHAKE to headGestureShake,
             Key.LOW_BATTERY_EARS to lowBattery.earsEnabled,
@@ -73,6 +75,8 @@ object AppPreferences {
                 if (json.has(Key.HEAD_GESTURES)) json.get(Key.HEAD_GESTURES) as Boolean else false,
                 if (json.has(Key.CONVERSATION_PAUSE_MEDIA)) json.get(Key.CONVERSATION_PAUSE_MEDIA) as Boolean else false,
                 if (json.has(Key.HEAD_GESTURE_MEDIA)) json.get(Key.HEAD_GESTURE_MEDIA) as Boolean else false,
+                if (json.has(Key.HEAD_GESTURE_MEDIA_SCREEN_OFF_PAUSE))
+                    json.get(Key.HEAD_GESTURE_MEDIA_SCREEN_OFF_PAUSE) as Boolean else false,
                 nod,
                 shake,
             )

@@ -117,6 +117,8 @@ fun PodDetailPage(
     onHeadGesturesChange: (Boolean) -> Unit = {},
     headGestureMedia: Boolean = false,
     onHeadGestureMediaChange: (Boolean) -> Unit = {},
+    headGestureMediaScreenOffPause: Boolean = false,
+    onHeadGestureMediaScreenOffPauseChange: (Boolean) -> Unit = {},
     headGestureNod: Int = HeadGestureMediaAction.PLAY_PAUSE.id,
     onHeadGestureNodChange: (Int) -> Unit = {},
     headGestureShake: Int = HeadGestureMediaAction.NEXT.id,
@@ -409,6 +411,10 @@ fun PodDetailPage(
                                         if (headGestureMedia) "\n$headGestureStatusText" else "",
                                     headGestureMedia, onHeadGestureMediaChange)
                                 if (headGestureMedia) {
+                                    FidelityDivider()
+                                    DashboardToggle(stringResource(R.string.head_gestures_media_screen_off_title),
+                                        stringResource(R.string.head_gestures_media_screen_off_summary),
+                                        headGestureMediaScreenOffPause, onHeadGestureMediaScreenOffPauseChange)
                                     FidelityDivider()
                                     val mediaActions = HeadGestureMediaAction.entries.map { action ->
                                         stringResource(when (action) {

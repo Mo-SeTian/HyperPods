@@ -9,6 +9,7 @@ object HyperPodsPrefsKey {
     const val CONVERSATION_PAUSE_MEDIA = "conversation_pause_media"
     const val HEAD_GESTURES = "head_gestures"
     const val HEAD_GESTURE_MEDIA = "head_gesture_media"
+    const val HEAD_GESTURE_MEDIA_SCREEN_OFF_PAUSE = "head_gesture_media_screen_off_pause"
     const val HEAD_GESTURE_NOD = "head_gesture_nod"
     const val HEAD_GESTURE_SHAKE = "head_gesture_shake"
     const val SLEEP_DETECTION = "sleep_detection"

@@ -166,6 +166,7 @@ object L2CAPController {
     private var lowBatterySettings = LowBatterySettings()
     private var headGestures = false
     private var headGestureMedia = false
+    private var headGestureMediaScreenOffPause = false
     private var headGestureNod = 0
     private var headGestureShake = 1
     private var headGestureCalls: HeadGestureCalls? = null
@@ -192,6 +193,8 @@ object L2CAPController {
     }
     private var headStopRetryJob: Job? = null
     private var headGestureRefreshJob: Job? = null
+    private var diagnosticEventFlushJob: Job? = null
+    private val pendingDiagnosticEvents = ArrayList<Bundle>()
     private var headPreviewWatchdog: Job? = null
     private val headPreview = HeadTrackingPreview(headTrackingStream) { snapshot ->
         HyperPodsBroadcasts.send(mContext, Intent(HyperPodsAction.ACTION_HEAD_TRACKING_SAMPLE).apply {
@@ -344,7 +347,7 @@ object L2CAPController {
         val calls = headGestureCalls ?: HeadGestureCalls(context, this, headTrackingStream) { sendDiagnostics() }
             .also { headGestureCalls = it }
         calls.update(aacpManager, headGestures, headTrackingSupported(), headTrackingWorn(),
-            headGestureMedia, headGestureNod, headGestureShake, previewActive)
+            headGestureMedia, headGestureNod, headGestureShake, previewActive, headGestureMediaScreenOffPause)
         if (!headTrackingWorn()) headPreview.stop("not_worn")
     }
 
@@ -450,7 +453,10 @@ object L2CAPController {
                     updateFeatureToggle(it)
                 }
             }
-            HyperPodsAction.ACTION_PODS_DIAGNOSTICS_REQUEST -> sendDiagnostics(force = true)
+            HyperPodsAction.ACTION_PODS_DIAGNOSTICS_REQUEST -> {
+                flushDiagnosticEvents()
+                sendDiagnostics(force = true)
+            }
             HyperPodsAction.ACTION_PODS_UI_INIT -> {
                 Log.i(TAG, "UI Init")
 
@@ -709,15 +715,37 @@ object L2CAPController {
 
     private fun recordEvent(kind: String, detail: String, setting: String = "", context: Context? = mContext) {
         val event = DiagnosticEvents.create(System.currentTimeMillis(), kind, detail, setting) ?: return
+        if (context == null) return
+        val payload = Bundle().apply {
+            putLong("at", event.at)
+            putString("kind", event.kind)
+            putString("detail", event.detail)
+            putString("setting", event.setting)
+        }
+        synchronized(this) {
+            pendingDiagnosticEvents += payload
+            if (diagnosticEventFlushJob?.isActive != true) {
+                diagnosticEventFlushJob = CoroutineScope(Dispatchers.Default).launch {
+                    delay(2000)
+                    synchronized(this@L2CAPController) {
+                        diagnosticEventFlushJob = null
+                        flushDiagnosticEvents()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun flushDiagnosticEvents() {
+        if (pendingDiagnosticEvents.isEmpty()) return
+        val events = ArrayList(pendingDiagnosticEvents)
+        pendingDiagnosticEvents.clear()
+        val context = mContext ?: return
         Intent(HyperPodsAction.ACTION_PODS_DIAGNOSTICS_EVENT).apply {
             setClassName(BuildConfig.APPLICATION_ID, DiagnosticsHistory::class.java.name)
-            putExtra("diagnostics", Bundle().apply {
-                putLong("at", event.at)
-                putString("kind", event.kind)
-                putString("detail", event.detail)
-                putString("setting", event.setting)
-            })
-            HyperPodsBroadcasts.send(context, this)
+            putParcelableArrayListExtra("events", events)
+            runCatching { HyperPodsBroadcasts.send(context, this) }
+                .onFailure { Log.w(TAG, "Unable to flush diagnostic events", it) }
         }
     }
 
@@ -1212,9 +1240,11 @@ object L2CAPController {
         val remindersChanged = lowBatterySettings != settings.lowBattery
         lowBatterySettings = settings.lowBattery
         if (headGestures != settings.headGestures || headGestureMedia != settings.headGestureMedia ||
+            headGestureMediaScreenOffPause != settings.headGestureMediaScreenOffPause ||
             headGestureNod != settings.headGestureNod || headGestureShake != settings.headGestureShake) {
             headGestures = settings.headGestures
             headGestureMedia = settings.headGestureMedia
+            headGestureMediaScreenOffPause = settings.headGestureMediaScreenOffPause
             headGestureNod = settings.headGestureNod
             headGestureShake = settings.headGestureShake
             updateHeadGestures()
@@ -1420,15 +1450,15 @@ object L2CAPController {
 
         override fun onHeadTrackingReceived(headTracking: ByteArray) {
             val manager = aacpManager ?: return
-            if (HeadTrackingCodec.parseMotion(headTracking) != null) {
-                lastHeadTrackingSampleAt = SystemClock.elapsedRealtime()
-            }
+            val at = SystemClock.elapsedRealtime()
+            val motion = HeadTrackingCodec.parseMotion(headTracking)
+            if (motion != null) lastHeadTrackingSampleAt = at
             val discovered = manager.headTrackingServiceId
             if (headTrackingStream.active && discovered != null && discovered != lastHeadTrackingService) {
                 switchHeadTrackingService(manager, lastHeadTrackingService, discovered)
             }
-            headGestureCalls?.onPacket(headTracking)
-            headPreview.onPacket(headTracking, SystemClock.elapsedRealtime())
+            headGestureCalls?.onMotion(motion, at)
+            headPreview.onMotion(motion, at)
         }
 
         override fun onUnknownPacketReceived(packet: ByteArray) {
