@@ -48,6 +48,7 @@ import org.json.JSONObject
 import moe.chenxy.hyperpods.utils.HyperPodsBroadcasts
 import moe.chenxy.hyperpods.utils.data.HyperPodsAction
 import java.io.File
+import java.util.Locale
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -155,7 +156,14 @@ object MiBluetoothToastHook : YukiBaseHooker(){
         /** App strings are not part of the Xiaomi Bluetooth process resources. */
         fun appText(context: Context, res: Int, fallback: String): String =
             runCatching { context.createPackageContext(BuildConfig.APPLICATION_ID, 0).resources.getString(res) }
+                .recoverCatching {
+                    context.packageManager.getResourcesForApplication(BuildConfig.APPLICATION_ID).getString(res)
+                }
                 .getOrDefault(fallback)
+
+        fun headphonesLabel(context: Context): String =
+            appText(context, R.string.dashboard_headphones,
+                if (Locale.getDefault().language.startsWith("zh")) "耳机" else "Headphones")
 
         fun buildNotification(bluetoothDevice: BluetoothDevice, context: Context, batteryParams: BatteryParams,
             warning: String = ""): Notification.Builder {
@@ -201,7 +209,7 @@ object MiBluetoothToastHook : YukiBaseHooker(){
             )
 
             val content: String = if (batteryParams.singleBattery) {
-                val label = appText(context, R.string.dashboard_headphones, "Headphones")
+                val label = headphonesLabel(context)
                 (if (warning.isEmpty()) "" else "$warning\n") +
                     "$label：${PodsIslandData.batteryText(batteryParams.left)}" +
                     (if (batteryParams.left?.isCharging == true) " ⚡" else "")
@@ -328,7 +336,7 @@ object MiBluetoothToastHook : YukiBaseHooker(){
                 context.resources.getString(miheadset_notification_LeftEar),
                 context.resources.getString(miheadset_notification_RightEar),
                 context.resources.getString(miheadset_notification_Box), warning,
-                appText(context, R.string.dashboard_headphones, "Headphones"))
+                headphonesLabel(context))
             val actionObject = JSONObject()
             actionObject.put("action", "miui.focus.action_disconnect")
 

@@ -34,6 +34,24 @@ class AACPManagerTest {
         assertNull(session.headTrackingServiceId)
     }
 
+    @Test fun constructingAnotherManagerDoesNotClearTheActiveSessionsDiscovery() {
+        HeadTrackingCodec.reset()
+        try {
+            val descriptor = "devmotion6".encodeToByteArray().flatMap { listOf(it, 0.toByte()) }.toByteArray()
+            val desc = byteArrayOf(0x08, 22, 0x12, descriptor.size.toByte()) + descriptor
+            val proto = byteArrayOf(0x2A, desc.size.toByte()) + desc
+            val metadata = byteArrayOf(4, 0, 4, 0, 0x17, 0, 0, 0, 0x10, 0) +
+                byteArrayOf((proto.size and 0xFF).toByte(), ((proto.size ushr 8) and 0xFF).toByte()) + proto
+            val active = AACPManager(mock(BluetoothSocket::class.java))
+            active.receivePacket(metadata)
+            assertEquals(22, active.headTrackingServiceId)
+            val other = AACPManager(mock(BluetoothSocket::class.java))
+            assertEquals(22, other.headTrackingServiceId)
+        } finally {
+            HeadTrackingCodec.reset()
+        }
+    }
+
     @Test fun nativeStemControlsAreRestoredOncePerConnectionAndFailedWritesCanRetry() {
         val socket = mock(BluetoothSocket::class.java)
         val output = ByteArrayOutputStream()

@@ -1,9 +1,11 @@
 <resources>
     <string name="battery_reminder_title">低电量提醒</string>
     <string name="battery_reminder_ears">耳机低电量提醒</string>
+    <string name="battery_reminder_headset">头戴耳机低电量提醒</string>
     <string name="battery_reminder_ears_summary">左右耳独立判断，同时电量低时合并提醒。</string>
     <string name="battery_reminder_headset_summary">头戴耳机按整机电量判断，低于阈值时提醒。</string>
     <string name="battery_reminder_ears_threshold">耳机提醒阈值</string>
+    <string name="battery_reminder_headset_threshold">头戴耳机提醒阈值</string>
     <string name="battery_reminder_case">耳机仓低电量提醒</string>
     <string name="battery_reminder_case_summary">仅使用新收到的耳机仓电量；仓离线时无法实时监测。</string>
     <string name="battery_reminder_case_threshold">耳机仓提醒阈值</string>

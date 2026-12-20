@@ -30,9 +30,9 @@ object PodsSettings {
     val optimistic = setOf(Key.PERSONLIZED_VOLUME, Key.CONVERSATION_AWARENESS, Key.SLEEP_DETECTION,
         Key.MICROPHONE_MODE, Key.LISTENING_MODE_BYTE, Key.CHIME_VOLUME,
         Key.ADJUST_VOLUME_BY_SWIPER, Key.SINGLE_POD_ANC, Key.ALLOW_OFF_OPTION, Key.ADAPTIVE_AUDIO_LEVEL)
-    // Older firmware may not report this newer option. It must not block battery,
-    // the settings page or the existing initial-status recovery loop.
-    val optionalReports = setOf(Key.SLEEP_DETECTION)
+    // Some firmware never reports these newer options. They must not block
+    // battery, the settings page or the existing initial-status recovery loop.
+    val optionalReports = setOf(Key.SLEEP_DETECTION, Key.ALLOW_OFF_OPTION)
 
     fun keyFor(identifier: Byte): String? = identifiers.entries.find { it.value.value == identifier }?.key
 
@@ -76,8 +76,12 @@ object PodsSettings {
     fun allowedNoiseModes(model: AirPodsBase?, values: Map<String, Int>): Set<Int> {
         val actual = model ?: return emptySet()
         if (!supports(NOISE_MODE, actual)) return emptySet()
+        val allowOff = values[Key.ALLOW_OFF_OPTION]
         return buildSet {
-            if (!supports(Key.ALLOW_OFF_OPTION, actual) || values[Key.ALLOW_OFF_OPTION] == 1) add(1)
+            // Over-ear headsets support Off even when older firmware omits the
+            // permission report. An explicit disabled report still wins.
+            if (!supports(Key.ALLOW_OFF_OPTION, actual) || allowOff == 1 ||
+                actual.isOverEar && allowOff == null) add(1)
             add(2)
             add(3)
             if (Capability.ADAPTIVE_AUDIO in actual.capabilities) add(4)

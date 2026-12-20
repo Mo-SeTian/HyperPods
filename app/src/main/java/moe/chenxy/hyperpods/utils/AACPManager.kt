@@ -336,11 +336,6 @@ class AACPManager(val socket: BluetoothSocket, private val writer: ((ByteArray) 
 
     private var callback: PacketCallback? = null
 
-    init {
-        // Every control session starts without a discovered devmotion6 service.
-        HeadTrackingCodec.reset()
-    }
-
     /** Dynamic devmotion6 service advertised by the current headset, if known. */
     val headTrackingServiceId: Int? get() = HeadTrackingCodec.discoveredMotionService
     val headTrackingAdvertisedServices: Set<Int> get() = HeadTrackingCodec.advertisedServices

@@ -131,8 +131,10 @@ fun PodDetailPage(
     // Explicit native strength writes do not require an earlier firmware echo.
     // The controller still checks the model, range, socket and recovery state.
     fun ready(key: String) = foreground && isActive && connection != "disconnected" && connection != "failed" && !controlsBlocked && PodsSettings.supports(key, model) && key !in pendingSettings &&
-        (key in settings || (key == Key.MICROPHONE_MODE || key == Key.LISTENING_MODE_BYTE || key == Key.ADAPTIVE_AUDIO_LEVEL) &&
-            diagnostics?.getString("connection") == "connected")
+        (key in settings ||
+            (key == Key.ALLOW_OFF_OPTION && model?.isOverEar == true) ||
+            ((key == Key.MICROPHONE_MODE || key == Key.LISTENING_MODE_BYTE || key == Key.ADAPTIVE_AUDIO_LEVEL) &&
+                diagnostics?.getString("connection") == "connected"))
     @Composable
     fun statusText(key: String): String? {
         val status = when (settingFeedback[key]) {
@@ -405,11 +407,11 @@ fun PodDetailPage(
                     val overEar = model?.isOverEar == true
                     FidelitySection(stringResource(R.string.battery_reminder_title), modifier = titleModifier)
                     Card(modifier = cardModifier) {
-                        MinimalToggle(title = stringResource(R.string.battery_reminder_ears),
+                        MinimalToggle(title = stringResource(if (overEar) R.string.battery_reminder_headset else R.string.battery_reminder_ears),
                             summary = stringResource(if (overEar) R.string.battery_reminder_headset_summary else R.string.battery_reminder_ears_summary),
                             checked = lowBatterySettings.earsEnabled,
                             onCheckedChange = { onLowBatterySettingsChange(lowBatterySettings.copy(earsEnabled = it)) })
-                        MinimalDropdown(title = stringResource(R.string.battery_reminder_ears_threshold),
+                        MinimalDropdown(title = stringResource(if (overEar) R.string.battery_reminder_headset_threshold else R.string.battery_reminder_ears_threshold),
                             items = LowBatteryReminder.thresholds.map { "$it%" },
                             selectedIndex = LowBatteryReminder.thresholds.indexOf(lowBatterySettings.earsThreshold),
                             enabled = lowBatterySettings.earsEnabled,

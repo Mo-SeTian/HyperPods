@@ -32,7 +32,13 @@ object HeadTrackingCodec {
     private val HEART_RATE_SERVICES = setOf(19, 20, 84)
     private val KNOWN_FALLBACK_MOTION_SERVICES = setOf(6, 14, 15, 16)
     private val SENSOR_WX_PREFIX = byteArrayOf(4, 0, 4, 0, 0x17, 0, 0, 0, 0x10, 0)
+    private val REMOTE_HID_PREFIX = byteArrayOf(4, 0, 4, 0, 0x17, 0, 0, 0x08, 0, 0)
     private val LEGACY_PREFIX = byteArrayOf(4, 0, 4, 0, 0x17, 0)
+    private const val REMOTE_HID_HEADER_SIZE = 12
+    private const val REMOTE_HID_BODY_HEADER_SIZE = 4
+    private const val REMOTE_HID_KIND_INPUT_REPORT = 2
+    private const val REMOTE_HID_LENGTH_MASK = 0x3FFL
+    private const val REMOTE_HID_TIMESTAMP_BIT = 1L shl 20
 
     /** Discovered `devmotion6` service ID. Cleared for every new control session. */
     @Volatile var discoveredMotionService: Int? = null
@@ -109,35 +115,40 @@ object HeadTrackingCodec {
      */
     fun parseMotion(raw: ByteArray): Motion? {
         if (hasPrefix(raw, SENSOR_WX_PREFIX)) {
-            val top = sensorWxFields(raw) ?: return null
-            val expectedService = discoveredMotionService?.takeIf { it in 1..127 }
+            sensorWxFields(raw)?.let { top ->
+                val expectedService = discoveredMotionService?.takeIf { it in 1..127 }
 
-            val command = top.lastOrNull { it.number == FIELD_COMMAND }?.bytes
-            if (command != null) {
-                val nested = fields(command)
-                val service = nested?.lastOrNull { it.number == 1 }?.integer?.toInt()
-                val payload = nested?.lastOrNull { it.number == 3 }?.bytes
-                if (service != null && payload != null && service in 1..127 &&
-                    service !in HEART_RATE_SERVICES) {
-                    val matches = if (expectedService != null) {
-                        service == expectedService && payload.size >= MIN_MOTION_PAYLOAD_SIZE
-                    } else {
-                        service in KNOWN_FALLBACK_MOTION_SERVICES &&
-                            payload.size == LEGACY_MOTION_PAYLOAD_SIZE
+                val command = top.lastOrNull { it.number == FIELD_COMMAND }?.bytes
+                if (command != null) {
+                    val nested = fields(command)
+                    val service = nested?.lastOrNull { it.number == 1 }?.integer?.toInt()
+                    val payload = nested?.lastOrNull { it.number == 3 }?.bytes
+                    if (service != null && payload != null && service in 1..127 &&
+                        service !in HEART_RATE_SERVICES) {
+                        val matches = if (expectedService != null) {
+                            service == expectedService && payload.size >= MIN_MOTION_PAYLOAD_SIZE
+                        } else {
+                            service in KNOWN_FALLBACK_MOTION_SERVICES &&
+                                payload.size == LEGACY_MOTION_PAYLOAD_SIZE
+                        }
+                        if (matches) return sampleFromMotionBlock(payload)
                     }
-                    if (matches) return sampleFromMotionBlock(payload)
                 }
-            }
 
-            val streamPayload = top.lastOrNull { it.number == FIELD_SENSOR_STREAM }?.bytes
-            if (streamPayload != null && streamPayload.size >= MIN_MOTION_PAYLOAD_SIZE) {
-                return sampleFromMotionBlock(streamPayload)
+                val streamPayload = top.lastOrNull { it.number == FIELD_SENSOR_STREAM }?.bytes
+                if (streamPayload != null && streamPayload.size >= MIN_MOTION_PAYLOAD_SIZE) {
+                    return sampleFromMotionBlock(streamPayload)
+                }
+                return null
             }
-            return null
+        }
+
+        if (hasPrefix(raw, REMOTE_HID_PREFIX)) {
+            return decodeRemoteHidMotion(raw)
         }
 
         // Keep accepting the older fixed-offset packets used by previous HyperPods
-        // builds (and the test suite). SensorDataWX packets never fall through here.
+        // builds (and the test suite). A valid SensorDataWX frame never reaches here.
         if (raw.size >= 70 && raw.copyOfRange(0, LEGACY_PREFIX.size).contentEquals(LEGACY_PREFIX)) {
             return Motion(
                 horizontal = i16(raw, 51),
@@ -149,11 +160,41 @@ object HeadTrackingCodec {
         return null
     }
 
-    private fun sampleFromMotionBlock(payload: ByteArray): Motion = Motion(
-        horizontal = i16(payload, 28),
-        vertical = i16(payload, 30),
-        rotationB = i16(payload, 22),
-        rotationC = i16(payload, 24),
+    /** Apple RemoteHID input reports, used by older AirPods firmware. */
+    private fun decodeRemoteHidMotion(raw: ByteArray): Motion? {
+        val bodyEnd = remoteHidBodyEnd(raw) ?: return null
+        var index = REMOTE_HID_HEADER_SIZE + REMOTE_HID_BODY_HEADER_SIZE
+        while (index + 4 <= bodyEnd) {
+            val header = u32Le(raw, index)
+            val length = ((header ushr 7) and REMOTE_HID_LENGTH_MASK).toInt()
+            if (length < 4 || index + length > bodyEnd) return null
+            val kind = ((header ushr 17) and 0x07).toInt()
+            if (kind == REMOTE_HID_KIND_INPUT_REPORT) {
+                val hasTimestamp = (header and REMOTE_HID_TIMESTAMP_BIT) != 0L
+                val motionOffset = index + 4 + if (hasTimestamp) 9 else 1
+                val subEnd = index + length
+                if (subEnd - motionOffset >= MIN_MOTION_PAYLOAD_SIZE) {
+                    return sampleFromMotionBlock(raw, motionOffset)
+                }
+            }
+            index += length
+        }
+        return null
+    }
+
+    private fun remoteHidBodyEnd(raw: ByteArray): Int? {
+        if (raw.size < REMOTE_HID_HEADER_SIZE + REMOTE_HID_BODY_HEADER_SIZE) return null
+        val bodyLength = u16Le(raw, 10)
+        if (bodyLength < REMOTE_HID_BODY_HEADER_SIZE || bodyLength > 4_096) return null
+        val bodyEnd = REMOTE_HID_HEADER_SIZE + bodyLength
+        return if (bodyEnd <= raw.size) bodyEnd else null
+    }
+
+    private fun sampleFromMotionBlock(payload: ByteArray, baseOffset: Int = 0): Motion = Motion(
+        horizontal = i16(payload, baseOffset + 28),
+        vertical = i16(payload, baseOffset + 30),
+        rotationB = i16(payload, baseOffset + 22),
+        rotationC = i16(payload, baseOffset + 24),
     )
 
     private data class Field(val number: Int, val integer: Long? = null, val bytes: ByteArray? = null)
@@ -217,6 +258,12 @@ object HeadTrackingCodec {
 
     private fun u16Le(data: ByteArray, offset: Int): Int =
         (data[offset].toInt() and 0xFF) or ((data[offset + 1].toInt() and 0xFF) shl 8)
+
+    private fun u32Le(data: ByteArray, offset: Int): Long =
+        (data[offset].toLong() and 0xFF) or
+            ((data[offset + 1].toLong() and 0xFF) shl 8) or
+            ((data[offset + 2].toLong() and 0xFF) shl 16) or
+            ((data[offset + 3].toLong() and 0xFF) shl 24)
 
     /** Bounded protobuf parser: skips unknown wire types instead of assuming offsets. */
     private fun fields(data: ByteArray): List<Field>? {

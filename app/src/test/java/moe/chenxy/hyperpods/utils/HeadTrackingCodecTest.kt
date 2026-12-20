@@ -97,6 +97,39 @@ class HeadTrackingCodecTest {
         assertEquals(-1000, motion.rotationC)
     }
 
+    @Test fun invalidSensorWxHeaderFallsBackToLegacyFixedOffsets() {
+        val raw = byteArrayOf(4, 0, 4, 0, 0x17, 0, 0, 0, 0x10, 0) + ByteArray(60)
+        ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(45, 0x0110)
+            putShort(47, (0xFC18).toShort())
+            putShort(51, 321.toShort())
+            putShort(53, -654)
+        }
+        val motion = HeadTrackingCodec.parseMotion(raw)
+        assertNotNull(motion)
+        assertEquals(321, motion!!.horizontal)
+        assertEquals(-654, motion.vertical)
+    }
+
+    @Test fun remoteHidInputReportDecodes() {
+        val block = motionPayload(1200, -800)
+        val subLength = 4 + 1 + block.size
+        val bodyLength = 4 + subLength
+        val raw = ByteArray(12 + bodyLength)
+        byteArrayOf(4, 0, 4, 0, 0x17, 0, 0, 0x08, 0, 0).copyInto(raw)
+        raw[10] = (bodyLength and 0xFF).toByte()
+        raw[11] = ((bodyLength ushr 8) and 0xFF).toByte()
+        val header = (subLength.toLong() shl 7) or (2L shl 17)
+        for (i in 0..3) raw[16 + i] = ((header ushr (8 * i)) and 0xFF).toByte()
+        block.copyInto(raw, 21)
+        val motion = HeadTrackingCodec.parseMotion(raw)
+        assertNotNull(motion)
+        assertEquals(1200, motion!!.horizontal)
+        assertEquals(-800, motion.vertical)
+        assertEquals(272, motion.rotationB)
+        assertEquals(-1000, motion.rotationC)
+    }
+
     @Test fun metadataPacketDoesNotBecomeMotion() {
         assertNull(HeadTrackingCodec.parseMotion(metadataPacket(22)))
     }

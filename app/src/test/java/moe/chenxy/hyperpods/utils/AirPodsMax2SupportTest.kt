@@ -24,11 +24,12 @@ class AirPodsMax2SupportTest {
             Capability.HEAD_GESTURES
         ), model.capabilities)
         assertTrue(PodsSettings.supports(Key.ALLOW_OFF_OPTION, model))
-        assertEquals(setOf(2, 3, 4), PodsSettings.allowedNoiseModes(model, emptyMap()))
+        assertEquals(setOf(1, 2, 3, 4), PodsSettings.allowedNoiseModes(model, emptyMap()))
         assertEquals(setOf(2, 3, 4), PodsSettings.allowedNoiseModes(model, mapOf(Key.ALLOW_OFF_OPTION to 2)))
         assertEquals(setOf(1, 2, 3, 4), PodsSettings.allowedNoiseModes(model, mapOf(Key.ALLOW_OFF_OPTION to 1)))
-        assertFalse(PodsSettings.validValue(PodsSettings.NOISE_MODE, 1, model, emptyMap()))
+        assertTrue(PodsSettings.validValue(PodsSettings.NOISE_MODE, 1, model, emptyMap()))
         assertTrue(PodsSettings.validValue(PodsSettings.NOISE_MODE, 1, model, mapOf(Key.ALLOW_OFF_OPTION to 1)))
+        assertTrue(Key.ALLOW_OFF_OPTION in PodsSettings.optionalReports)
         for (key in listOf(Key.PERSONLIZED_VOLUME, Key.CONVERSATION_AWARENESS)) {
             for (value in 1..2) assertTrue(PodsSettings.validValue(key, value, model, emptyMap()))
         }

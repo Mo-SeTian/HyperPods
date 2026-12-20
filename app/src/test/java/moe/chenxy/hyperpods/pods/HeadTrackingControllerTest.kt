@@ -116,6 +116,15 @@ class HeadTrackingControllerTest {
         assertTrue(preview.active)
     }
 
+    @Test fun airPods5RequestsTheDynamicMotionDescriptors() {
+        controller.currentPodsInfo = controller.currentPodsInfo!!.copy(modelNumber = "A3531")
+        command("start")
+        assertArrayEquals(
+            manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket(16)) +
+                HeadTrackingCodec.allDescriptorsRequest(),
+            output.toByteArray())
+    }
+
     @Test fun phoneBroadcastStopsPreviewEvenWhenCallGesturesAreDisabled() {
         command("start")
         `when`(phone.callState).thenReturn(TelephonyManager.CALL_STATE_RINGING)

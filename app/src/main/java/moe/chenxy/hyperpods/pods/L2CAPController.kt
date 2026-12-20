@@ -36,9 +36,11 @@ import moe.chenxy.hyperpods.utils.CustomEq
 import moe.chenxy.hyperpods.utils.CustomEqState
 import moe.chenxy.hyperpods.utils.AACPWriter
 import moe.chenxy.hyperpods.utils.AppPreferences
+import moe.chenxy.hyperpods.utils.AirPods5
 import moe.chenxy.hyperpods.utils.AirPods5WCC
 import moe.chenxy.hyperpods.utils.AirPodsInstance
 import moe.chenxy.hyperpods.utils.AirPodsMax2
+import moe.chenxy.hyperpods.utils.AirPodsPro3
 import moe.chenxy.hyperpods.utils.MediaControl
 import moe.chenxy.hyperpods.utils.HeadGestureCalls
 import moe.chenxy.hyperpods.utils.HeadTrackingStream
@@ -165,6 +167,9 @@ object L2CAPController {
     private var headGestures = false
     private var headGestureCalls: HeadGestureCalls? = null
     private var lastHeadTrackingService: Int? = null
+    private var lastHeadTrackingSampleAt: Long = 0L
+    private var headDescriptorProbeJob: Job? = null
+    private var headServiceSwitchJob: Job? = null
     private val headTrackingStream = HeadTrackingStream { start ->
         val manager = aacpManager
         val service = manager?.headTrackingServiceId ?: 16
@@ -172,8 +177,10 @@ object L2CAPController {
             else manager.createAlternateStopHeadTrackingPacket(service)) == true
         if (sent && start) {
             lastHeadTrackingService = service
-            if (needsDynamicHeadTrackingService() && manager?.headTrackingServiceId == null) {
-                manager?.sendSensorDescriptorsRequest()
+            lastHeadTrackingSampleAt = 0L
+            if (manager != null && needsDynamicHeadTrackingService() && manager.headTrackingServiceId == null) {
+                manager.sendSensorDescriptorsRequest()
+                scheduleHeadTrackingDescriptorProbe(manager, SystemClock.elapsedRealtime())
             }
         }
         if (!sent) Log.w(TAG, "Head-tracking stream command was not sent")
@@ -235,17 +242,74 @@ object L2CAPController {
         headGestureCalls = null
         headTrackingStream.reset()
         lastHeadTrackingService = null
+        lastHeadTrackingSampleAt = 0L
         HeadTrackingCodec.reset()
         headPreview.tick(SystemClock.elapsedRealtime())
+        headDescriptorProbeJob?.cancel()
+        headDescriptorProbeJob = null
+        headServiceSwitchJob?.cancel()
+        headServiceSwitchJob = null
         headStopRetryJob?.cancel()
         headStopRetryJob = null
         headPreviewWatchdog?.cancel()
         headPreviewWatchdog = null
     }
 
-    /** Max 2 firmware can move devmotion6 to a service ID advertised over 0x0017. */
-    private fun needsDynamicHeadTrackingService() =
-        currentPodsInfo?.modelNumber?.let(AirPodsModels::getModelByModelNumber) is AirPodsMax2
+    /** Newer H2 firmware can move devmotion6 to a service ID advertised over 0x0017. */
+    private fun needsDynamicHeadTrackingService(): Boolean {
+        val model = currentPodsInfo?.modelNumber?.let(AirPodsModels::getModelByModelNumber) ?: return false
+        return model is AirPodsMax2 || model is AirPods5 || model is AirPods5WCC || model is AirPodsPro3
+    }
+
+    private fun scheduleHeadTrackingDescriptorProbe(manager: AACPManager, startedAt: Long) {
+        headDescriptorProbeJob?.cancel()
+        headDescriptorProbeJob = CoroutineScope(Dispatchers.Default).launch {
+            for (delayMs in listOf(500L, 1500L, 3000L)) {
+                delay(delayMs)
+                val stillNeeded = synchronized(this@L2CAPController) {
+                    if (aacpManager !== manager || !headTrackingStream.active ||
+                        manager.headTrackingServiceId != null || lastHeadTrackingSampleAt >= startedAt) {
+                        false
+                    } else true
+                }
+                if (!stillNeeded) return@launch
+                runCatching { manager.sendSensorDescriptorsRequest() }
+                    .onFailure { Log.w(TAG, "Unable to probe head-tracking descriptors", it) }
+            }
+        }
+    }
+
+    private fun switchHeadTrackingService(manager: AACPManager, old: Int?, new: Int): Boolean {
+        val stopped = old == null || manager.sendDataPacket(manager.createAlternateStopHeadTrackingPacket(old))
+        if (stopped && manager.sendDataPacket(manager.createAlternateStartHeadTrackingPacket(new))) {
+            lastHeadTrackingService = new
+            headServiceSwitchJob?.cancel()
+            headServiceSwitchJob = null
+            return true
+        }
+        Log.w(TAG, "Head-tracking service switch failed, retrying")
+        scheduleHeadTrackingServiceSwitch(manager, old, new)
+        return false
+    }
+
+    private fun scheduleHeadTrackingServiceSwitch(manager: AACPManager, old: Int?, new: Int) {
+        headServiceSwitchJob?.cancel()
+        headServiceSwitchJob = CoroutineScope(Dispatchers.Default).launch {
+            for (delayMs in listOf(250L, 750L, 1500L)) {
+                delay(delayMs)
+                val done = synchronized(this@L2CAPController) {
+                    if (aacpManager !== manager || !headTrackingStream.active ||
+                        manager.headTrackingServiceId != new) return@launch
+                    val stopped = old == null || manager.sendDataPacket(manager.createAlternateStopHeadTrackingPacket(old))
+                    if (stopped && manager.sendDataPacket(manager.createAlternateStartHeadTrackingPacket(new))) {
+                        lastHeadTrackingService = new
+                        true
+                    } else false
+                }
+                if (done) return@launch
+            }
+        }
+    }
 
     private fun headTrackingSupported() = currentPodsInfo?.modelNumber?.let(AirPodsModels::getModelByModelNumber)
         ?.capabilities?.contains(Capability.HEAD_GESTURES) == true
@@ -768,10 +832,16 @@ object L2CAPController {
                 Log.d(TAG, "receive same in ear status, ignored")
                 return
             }
-            if (conversationMedia != null &&
-                (currentEarDetectionParams.left == EarDetectionStatus.IN_EAR && status[0] != EarDetectionStatus.IN_EAR ||
-                    currentEarDetectionParams.right == EarDetectionStatus.IN_EAR && status[1] != EarDetectionStatus.IN_EAR))
-                resetConversationVolume()
+            if (conversationMedia != null) {
+                val singleBody = isSingleBody()
+                val wasWorn = currentEarDetectionParams.left == EarDetectionStatus.IN_EAR ||
+                    currentEarDetectionParams.right == EarDetectionStatus.IN_EAR
+                val nowWorn = status[0] == EarDetectionStatus.IN_EAR || status[1] == EarDetectionStatus.IN_EAR
+                val ended = if (singleBody) wasWorn && !nowWorn
+                else (currentEarDetectionParams.left == EarDetectionStatus.IN_EAR && status[0] != EarDetectionStatus.IN_EAR ||
+                    currentEarDetectionParams.right == EarDetectionStatus.IN_EAR && status[1] != EarDetectionStatus.IN_EAR)
+                if (ended) resetConversationVolume()
+            }
         }
         val worn = status.count { it == EarDetectionStatus.IN_EAR }
         if (worn != 1) cancelSinglePodAncRestore()
@@ -864,6 +934,10 @@ object L2CAPController {
 
         if (inEar) resumePausedAudio()
     }
+
+    private fun isSingleBody(): Boolean =
+        AirPodsNotifications.BatteryNotification.isSingleBattery ||
+            currentPodsInfo?.modelNumber?.let(AirPodsModels::getModelByModelNumber)?.isOverEar == true
 
     private fun isReadyToPlay(): Boolean {
         val left = currentEarDetectionParams.left
@@ -1318,13 +1392,12 @@ object L2CAPController {
 
         override fun onHeadTrackingReceived(headTracking: ByteArray) {
             val manager = aacpManager ?: return
+            if (HeadTrackingCodec.parseMotion(headTracking) != null) {
+                lastHeadTrackingSampleAt = SystemClock.elapsedRealtime()
+            }
             val discovered = manager.headTrackingServiceId
             if (headTrackingStream.active && discovered != null && discovered != lastHeadTrackingService) {
-                lastHeadTrackingService?.takeIf { it != discovered }?.let {
-                    manager.sendDataPacket(manager.createAlternateStopHeadTrackingPacket(it))
-                }
-                lastHeadTrackingService = discovered
-                manager.sendDataPacket(manager.createAlternateStartHeadTrackingPacket(discovered))
+                switchHeadTrackingService(manager, lastHeadTrackingService, discovered)
             }
             headGestureCalls?.onPacket(headTracking)
             headPreview.onPacket(headTracking, SystemClock.elapsedRealtime())
@@ -1547,9 +1620,15 @@ object L2CAPController {
         if (conversationRecoveryWear == null || !initialStatusReady() ||
             confirmedSettings()[HyperPodsPrefsKey.CONVERSATION_AWARENESS] != 1) return
         val previous = conversationRecoveryWear!!
-        if (previous.left == EarDetectionStatus.IN_EAR && currentEarDetectionParams.left != EarDetectionStatus.IN_EAR ||
-            previous.right == EarDetectionStatus.IN_EAR && currentEarDetectionParams.right != EarDetectionStatus.IN_EAR ||
-            !canResumeConversationMedia()) {
+        val wearEnded = if (isSingleBody()) {
+            (previous.left == EarDetectionStatus.IN_EAR || previous.right == EarDetectionStatus.IN_EAR) &&
+                currentEarDetectionParams.left != EarDetectionStatus.IN_EAR &&
+                currentEarDetectionParams.right != EarDetectionStatus.IN_EAR
+        } else {
+            previous.left == EarDetectionStatus.IN_EAR && currentEarDetectionParams.left != EarDetectionStatus.IN_EAR ||
+                previous.right == EarDetectionStatus.IN_EAR && currentEarDetectionParams.right != EarDetectionStatus.IN_EAR
+        }
+        if (wearEnded || !canResumeConversationMedia()) {
             resetConversationVolume()
             return
         }
