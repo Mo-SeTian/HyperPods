@@ -1,9 +1,9 @@
 <resources>
     <string name="head_gestures_title">Head gestures</string>
-    <string name="head_gestures_summary">While wearing your AirPods, nod to answer an incoming phone call or shake your head to decline. Only active while ringing; does not control Siri or other apps’ calls.</string>
+    <string name="head_gestures_summary">While wearing your AirPods, nod to answer an incoming phone call or shake your head to decline. Only active while ringing; enable media control below for playback gestures.</string>
     <string name="head_gestures_disabled">Off</string>
     <string name="head_gestures_unsupported">This model does not support head gestures</string>
-    <string name="head_gestures_unavailable">Unavailable: the Bluetooth process lacks call-control access</string>
+    <string name="head_gestures_unavailable">Unavailable: the Bluetooth process lacks phone-state or call-control access</string>
     <string name="head_gestures_waiting">Waiting for an incoming phone call</string>
     <string name="head_gestures_not_worn">Put on an earbud to use head gestures</string>
     <string name="head_gestures_tracking">Listening for a nod or head shake</string>
@@ -15,4 +15,18 @@
     <string name="head_gestures_reject_sent">Decline request sent</string>
     <string name="sleep_detection_title">Pause media when falling asleep</string>
     <string name="sleep_detection_summary">Let your AirPods detect sleep and pause playback. Requires compatible firmware; not a timer. Sent status does not mean the headset has confirmed support.</string>
+
+    <string name="head_gestures_media_title">Head gesture media controls</string>
+    <string name="head_gestures_media_summary">Keep head tracking active while wearing. Repeat a nod or shake within 3 seconds to trigger the selected media action; this uses more battery.</string>
+    <string name="head_gestures_media_nod">Nod action</string>
+    <string name="head_gestures_media_shake">Shake action</string>
+    <string name="head_gesture_action_play_pause">Play / pause</string>
+    <string name="head_gesture_action_next">Next track</string>
+    <string name="head_gesture_action_previous">Previous track</string>
+    <string name="head_gesture_action_volume_up">Volume up</string>
+    <string name="head_gesture_action_volume_down">Volume down</string>
+    <string name="head_gestures_preview">Paused while the head-tracking preview is open</string>
+    <string name="head_gestures_in_call">Paused during a phone call</string>
+    <string name="head_gestures_media_confirm">Repeat the gesture to confirm</string>
+    <string name="head_gestures_media_failed">Media control failed</string>
 </resources>

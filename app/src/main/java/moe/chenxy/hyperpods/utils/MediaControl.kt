@@ -26,31 +26,45 @@ object MediaControl {
         get() = audioManager?.isMusicActive
 
     @Synchronized
-    fun sendPlay() {
-        sendKey(KeyEvent.KEYCODE_MEDIA_PLAY)
-    }
+    fun sendPlay(): Boolean = sendKey(KeyEvent.KEYCODE_MEDIA_PLAY)
 
     @Synchronized
-    fun sendPause() {
-        sendKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
-    }
+    fun sendPause(): Boolean = sendKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
 
     @Synchronized
-    fun sendPlayPause() {
-        if (isPlaying == true) {
-            sendPause()
-        } else {
-            sendPlay()
-        }
-    }
+    fun sendPlayPause(): Boolean = if (isPlaying == true) sendPause() else sendPlay()
 
-    private fun sendKey(keyCode: Int) {
+    @Synchronized
+    fun sendNext(): Boolean = sendKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+
+    @Synchronized
+    fun sendPrevious(): Boolean = sendKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+
+    @Synchronized
+    fun volumeUp(): Boolean = adjustVolume(AudioManager.ADJUST_RAISE)
+
+    @Synchronized
+    fun volumeDown(): Boolean = adjustVolume(AudioManager.ADJUST_LOWER)
+
+    private fun sendKey(keyCode: Int): Boolean {
+        val manager = audioManager ?: return false
         val eventTime = SystemClock.uptimeMillis()
-        audioManager?.dispatchMediaKeyEvent(
-            KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, keyCode, 0)
-        )
-        audioManager?.dispatchMediaKeyEvent(
-            KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP, keyCode, 0)
-        )
+        return runCatching {
+            manager.dispatchMediaKeyEvent(
+                KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, keyCode, 0)
+            )
+            manager.dispatchMediaKeyEvent(
+                KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP, keyCode, 0)
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun adjustVolume(direction: Int): Boolean {
+        val manager = audioManager ?: return false
+        return runCatching {
+            manager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+            true
+        }.getOrDefault(false)
     }
 }

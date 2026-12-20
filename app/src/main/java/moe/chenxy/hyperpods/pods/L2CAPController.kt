@@ -165,6 +165,9 @@ object L2CAPController {
     private var conversationPauseMedia = false
     private var lowBatterySettings = LowBatterySettings()
     private var headGestures = false
+    private var headGestureMedia = false
+    private var headGestureNod = 0
+    private var headGestureShake = 1
     private var headGestureCalls: HeadGestureCalls? = null
     private var lastHeadTrackingService: Int? = null
     private var lastHeadTrackingSampleAt: Long = 0L
@@ -188,6 +191,7 @@ object L2CAPController {
         sent
     }
     private var headStopRetryJob: Job? = null
+    private var headGestureRefreshJob: Job? = null
     private var headPreviewWatchdog: Job? = null
     private val headPreview = HeadTrackingPreview(headTrackingStream) { snapshot ->
         HyperPodsBroadcasts.send(mContext, Intent(HyperPodsAction.ACTION_HEAD_TRACKING_SAMPLE).apply {
@@ -209,6 +213,18 @@ object L2CAPController {
         if (!headPreviewActive(snapshot.state)) {
             headPreviewWatchdog?.cancel()
             headPreviewWatchdog = null
+            scheduleHeadGestureRefresh()
+        }
+    }
+
+    private fun scheduleHeadGestureRefresh() {
+        if (headGestureRefreshJob?.isActive == true) return
+        headGestureRefreshJob = CoroutineScope(Dispatchers.Default).launch {
+            delay(50)
+            synchronized(this@L2CAPController) {
+                headGestureRefreshJob = null
+                if (mContext != null) updateHeadGestures()
+            }
         }
     }
 
@@ -238,6 +254,8 @@ object L2CAPController {
 
     private fun clearHeadTracking() {
         headPreview.stop("disconnected")
+        headGestureRefreshJob?.cancel()
+        headGestureRefreshJob = null
         headGestureCalls?.close()
         headGestureCalls = null
         headTrackingStream.reset()
@@ -321,11 +339,12 @@ object L2CAPController {
         mContext?.getSystemService(TelephonyManager::class.java)?.callState?.let { it != TelephonyManager.CALL_STATE_IDLE } == true
     }.getOrDefault(false)
 
-    private fun updateHeadGestures() {
+    private fun updateHeadGestures(previewActive: Boolean = headPreview.active) {
         val context = mContext ?: return
         val calls = headGestureCalls ?: HeadGestureCalls(context, this, headTrackingStream) { sendDiagnostics() }
             .also { headGestureCalls = it }
-        calls.update(aacpManager, headGestures, headTrackingSupported(), headTrackingWorn())
+        calls.update(aacpManager, headGestures, headTrackingSupported(), headTrackingWorn(),
+            headGestureMedia, headGestureNod, headGestureShake, previewActive)
         if (!headTrackingWorn()) headPreview.stop("not_worn")
     }
 
@@ -407,6 +426,7 @@ object L2CAPController {
                 val command = intent.getStringExtra("command") ?: return
                 val at = SystemClock.elapsedRealtime()
                 if (command == "start") {
+                    updateHeadGestures(previewActive = true)
                     headPreviewWatchdog?.cancel()
                     headPreview.start(id, at, aacpManager != null, headTrackingSupported(), headTrackingWorn(), phoneInCall())
                     if (headPreview.active) headPreviewWatchdog = CoroutineScope(Dispatchers.Default).launch {
@@ -418,7 +438,11 @@ object L2CAPController {
                             }
                         }
                     }
-                } else headPreview.command(id, command, at)
+                    updateHeadGestures()
+                } else {
+                    headPreview.command(id, command, at)
+                    updateHeadGestures()
+                }
             }
             HyperPodsAction.ACTION_APP_SETTINGS_CHANGED -> {
                 AppPreferences.decode(intent.getStringExtra(AppPreferences.EXTRA))?.let {
@@ -1187,8 +1211,12 @@ object L2CAPController {
             updateConversationPauseMedia(settings.conversationPauseMedia)
         val remindersChanged = lowBatterySettings != settings.lowBattery
         lowBatterySettings = settings.lowBattery
-        if (headGestures != settings.headGestures) {
+        if (headGestures != settings.headGestures || headGestureMedia != settings.headGestureMedia ||
+            headGestureNod != settings.headGestureNod || headGestureShake != settings.headGestureShake) {
             headGestures = settings.headGestures
+            headGestureMedia = settings.headGestureMedia
+            headGestureNod = settings.headGestureNod
+            headGestureShake = settings.headGestureShake
             updateHeadGestures()
         }
         if (remindersChanged && batteryStateValid && ::currentBatteryParams.isInitialized)

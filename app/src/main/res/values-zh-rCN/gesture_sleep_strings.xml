@@ -1,9 +1,9 @@
 <resources>
     <string name="head_gestures_title">头部手势</string>
-    <string name="head_gestures_summary">佩戴耳机来电时，点头接听、摇头拒接。仅响铃期间工作，不控制 Siri 或第三方应用通话。</string>
+    <string name="head_gestures_summary">佩戴耳机来电时，点头接听、摇头拒接。仅响铃期间工作；开启下方媒体控制后可额外操作播放。</string>
     <string name="head_gestures_disabled">已关闭</string>
     <string name="head_gestures_unsupported">当前型号不支持头部手势</string>
-    <string name="head_gestures_unavailable">暂不可用：蓝牙进程缺少通话控制权限或服务</string>
+    <string name="head_gestures_unavailable">暂不可用：蓝牙进程缺少通话状态/控制权限或服务</string>
     <string name="head_gestures_waiting">等待电话来电</string>
     <string name="head_gestures_not_worn">请佩戴耳机后使用头部手势</string>
     <string name="head_gestures_tracking">正在识别点头或摇头</string>
@@ -15,4 +15,18 @@
     <string name="head_gestures_reject_sent">已发送拒接请求</string>
     <string name="sleep_detection_title">入睡后暂停媒体</string>
     <string name="sleep_detection_summary">由耳机检测入睡并暂停播放，需要兼容固件，不是定时器。“已发送”不代表耳机已确认支持。</string>
+
+    <string name="head_gestures_media_title">头部手势媒体控制</string>
+    <string name="head_gestures_media_summary">佩戴时持续识别头部动作，3 秒内连续两次点头或摇头触发所选媒体操作；会略增耗电。</string>
+    <string name="head_gestures_media_nod">点头动作</string>
+    <string name="head_gestures_media_shake">摇头动作</string>
+    <string name="head_gesture_action_play_pause">播放 / 暂停</string>
+    <string name="head_gesture_action_next">下一首</string>
+    <string name="head_gesture_action_previous">上一首</string>
+    <string name="head_gesture_action_volume_up">音量 +</string>
+    <string name="head_gesture_action_volume_down">音量 -</string>
+    <string name="head_gestures_preview">头部姿态预览进行中，媒体手势已暂停</string>
+    <string name="head_gestures_in_call">通话中，媒体手势已暂停</string>
+    <string name="head_gestures_media_confirm">再重复一次动作以确认</string>
+    <string name="head_gestures_media_failed">媒体控制发送失败</string>
 </resources>

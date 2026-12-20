@@ -18,6 +18,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
+enum class HeadGestureMediaAction(val id: Int) {
+    PLAY_PAUSE(0),
+    NEXT(1),
+    PREVIOUS(2),
+    VOLUME_UP(3),
+    VOLUME_DOWN(4);
+
+    companion object {
+        fun fromId(id: Int): HeadGestureMediaAction? = entries.firstOrNull { it.id == id }
+    }
+}
+
 /** Runs in the scoped Bluetooth process, using its existing telephony permissions.
  * No root commands, dialer replacement, phone numbers or call records are needed.
  * The host's lock serializes receiver/timer callbacks with its socket lifecycle.
@@ -26,6 +38,8 @@ import kotlinx.coroutines.launch
 @Suppress("DEPRECATION") // Same accept/reject API as LibrePods; no default-dialer role takeover.
 class HeadGestureCalls(private val context: Context, private val lock: Any, sharedStream: HeadTrackingStream? = null,
     private val onStateChanged: () -> Unit) {
+    private enum class Mode { CALL, MEDIA }
+
     private val detector = HeadGestureDetector()
     private var manager: AACPManager? = null
     private val stream = sharedStream ?: HeadTrackingStream { start ->
@@ -35,11 +49,19 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
     private var enabled = false
     private var supported = false
     private var worn = false
+    private var mediaEnabled = false
+    private var nodAction = HeadGestureMediaAction.PLAY_PAUSE.id
+    private var shakeAction = HeadGestureMediaAction.NEXT.id
+    private var previewActive = false
     private var registered = false
     private var tracking = false
+    private var mode: Mode? = null
     private var handled = false
     private var receivedPose = false
+    private var pendingMediaGesture: HeadGestureDetector.Gesture? = null
+    private var pendingMediaAt = 0L
     private var timeout: Job? = null
+    private var mediaFeedbackJob: Job? = null
     var state = "disabled"
         private set
 
@@ -56,6 +78,14 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
             context.checkSelfPermission(Manifest.permission.MODIFY_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) &&
         context.getSystemService(TelephonyManager::class.java) != null && context.getSystemService(TelecomManager::class.java) != null &&
         context.getSystemService(SubscriptionManager::class.java) != null
+
+    private fun mediaAvailable(): Boolean =
+        context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED &&
+            context.getSystemService(TelephonyManager::class.java) != null
+
+    private fun callState(): Int = runCatching {
+        context.getSystemService(TelephonyManager::class.java)?.callState ?: TelephonyManager.CALL_STATE_IDLE
+    }.getOrDefault(TelephonyManager.CALL_STATE_IDLE)
 
     private fun ringing(): Boolean = runCatching {
         val phone = context.getSystemService(TelephonyManager::class.java) ?: return@runCatching false
@@ -74,7 +104,9 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
         onStateChanged()
     }
 
-    fun update(manager: AACPManager?, enabled: Boolean, supported: Boolean, worn: Boolean) {
+    fun update(manager: AACPManager?, enabled: Boolean, supported: Boolean, worn: Boolean,
+        mediaEnabled: Boolean = false, nodAction: Int = 0, shakeAction: Int = 1,
+        previewActive: Boolean = false) {
         if (this.manager !== manager) {
             stop()
             handled = false
@@ -83,11 +115,17 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
         this.enabled = enabled
         this.supported = supported
         this.worn = worn
+        this.mediaEnabled = mediaEnabled
+        this.nodAction = HeadGestureMediaAction.fromId(nodAction)?.id ?: HeadGestureMediaAction.PLAY_PAUSE.id
+        this.shakeAction = HeadGestureMediaAction.fromId(shakeAction)?.id ?: HeadGestureMediaAction.NEXT.id
+        this.previewActive = previewActive
+        val callReady = enabled && available()
+        val mediaReady = mediaEnabled && mediaAvailable()
         val unavailable = when {
-            !enabled -> "disabled"
+            !enabled && !mediaEnabled -> "disabled"
             !supported -> "unsupported"
             manager == null -> "disconnected"
-            !available() -> "unavailable"
+            !callReady && !mediaReady -> "unavailable"
             else -> null
         }
         if (unavailable != null) {
@@ -108,33 +146,64 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
     }
 
     private fun refresh() {
-        if (!ringing()) {
-            handled = false
-            stop()
-            state("waiting")
-            return
-        }
         if (!worn) {
             stop()
             state("not_worn")
             return
         }
-        if (tracking || handled) return
-        // LibrePods defaults to the alternate head-tracking packet pair.
-        if (manager == null) return
-        if (!stream.acquire(HeadTrackingStream.Owner.CALL)) {
-            handled = true // Do not retry on every battery/wear packet.
-            state("write_failed")
+        if (ringing()) {
+            if (enabled) {
+                if (!available()) {
+                    stop()
+                    state("unavailable")
+                    return
+                }
+                startCallCapture()
+                return
+            }
+            stop()
+            state(if (mediaEnabled) "in_call" else "waiting")
             return
         }
+        handled = false
+        if (callState() != TelephonyManager.CALL_STATE_IDLE) {
+            stop()
+            state(if (mediaEnabled) "in_call" else "waiting")
+            return
+        }
+        if (mediaEnabled && mediaAvailable()) {
+            if (previewActive || stream.currentOwner == HeadTrackingStream.Owner.PREVIEW) {
+                stop()
+                state("preview")
+                return
+            }
+            startMediaCapture()
+            return
+        }
+        stop()
+        state(if (enabled && !available()) "unavailable" else "waiting")
+    }
+
+    private fun startCallCapture() {
+        if (handled || tracking && mode == Mode.CALL) return
+        if (!tracking) {
+            if (!stream.acquire(HeadTrackingStream.Owner.CALL)) {
+                handled = true // Do not retry on every battery/wear packet.
+                state("write_failed")
+                return
+            }
+            tracking = true
+        }
+        mode = Mode.CALL
         detector.reset()
-        tracking = true
+        resetMediaConfirmation()
         receivedPose = false
+        timeout?.cancel()
         timeout = CoroutineScope(Dispatchers.Default).launch {
             delay(5000)
             val noData = synchronized(lock) {
                 ensureActive()
-                if (!receivedPose) {
+                if (tracking && mode == Mode.CALL && !receivedPose) {
                     handled = true
                     stop()
                     state("no_data")
@@ -145,9 +214,39 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
             delay(55000)
             synchronized(lock) {
                 ensureActive()
-                handled = true
-                stop()
-                state("timeout")
+                if (mode == Mode.CALL) {
+                    handled = true
+                    stop()
+                    state("timeout")
+                }
+            }
+        }
+        state("starting")
+    }
+
+    private fun startMediaCapture() {
+        if (tracking && mode == Mode.MEDIA) return
+        if (!tracking) {
+            if (stream.currentOwner == HeadTrackingStream.Owner.PREVIEW) {
+                state("preview")
+                return
+            }
+            if (!stream.acquire(HeadTrackingStream.Owner.CALL)) {
+                state("write_failed")
+                return
+            }
+            tracking = true
+        }
+        mode = Mode.MEDIA
+        detector.reset()
+        resetMediaConfirmation()
+        receivedPose = false
+        timeout?.cancel()
+        timeout = CoroutineScope(Dispatchers.Default).launch {
+            delay(5000)
+            synchronized(lock) {
+                ensureActive()
+                if (tracking && mode == Mode.MEDIA && !receivedPose) state("no_data")
             }
         }
         state("starting")
@@ -155,9 +254,16 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
 
     fun onPacket(packet: ByteArray) {
         if (!tracking) return
-        if (!enabled || !supported || !worn) {
-            refresh()
-            return
+        val currentMode = mode ?: return
+        when (currentMode) {
+            Mode.CALL -> if (!enabled || !supported || !worn || !ringing()) {
+                refresh()
+                return
+            }
+            Mode.MEDIA -> if (!mediaEnabled || !supported || !worn || previewActive) {
+                refresh()
+                return
+            }
         }
         val orientation = HeadGestureDetector.orientation(packet) ?: return
         if (!receivedPose) {
@@ -165,6 +271,13 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
             state("tracking")
         }
         val gesture = detector.process(orientation, SystemClock.elapsedRealtime()) ?: return
+        when (currentMode) {
+            Mode.CALL -> handleCallGesture(gesture)
+            Mode.MEDIA -> onMediaGesture(gesture)
+        }
+    }
+
+    private fun handleCallGesture(gesture: HeadGestureDetector.Gesture) {
         handled = true // One decision at most for this ringing window.
         stop()
         if (!ringing()) {
@@ -181,12 +294,68 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
         state(if (!result) "call_failed" else if (gesture == HeadGestureDetector.Gesture.NOD) "answer_sent" else "reject_sent")
     }
 
+    internal fun onMediaGesture(gesture: HeadGestureDetector.Gesture) {
+        if (!tracking || mode != Mode.MEDIA) return
+        if (previewActive || callState() != TelephonyManager.CALL_STATE_IDLE) {
+            refresh()
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val pending = pendingMediaGesture
+        if (pending == gesture && now >= pendingMediaAt && now - pendingMediaAt <= 3000L) {
+            pendingMediaGesture = null
+            pendingMediaAt = 0L
+            mediaFeedbackJob?.cancel()
+            mediaFeedbackJob = null
+            val action = mediaActionFor(gesture)?.id
+            val success = action != null && runCatching { performMediaAction(action) }.getOrDefault(false)
+            if (success) state("tracking") else feedbackState("media_failed", 1500L)
+        } else {
+            pendingMediaGesture = gesture
+            pendingMediaAt = now
+            feedbackState("media_confirm", 3000L)
+        }
+    }
+
+    internal fun mediaActionFor(gesture: HeadGestureDetector.Gesture): HeadGestureMediaAction? =
+        HeadGestureMediaAction.fromId(if (gesture == HeadGestureDetector.Gesture.NOD) nodAction else shakeAction)
+
+    private fun performMediaAction(action: Int): Boolean = when (HeadGestureMediaAction.fromId(action)) {
+        HeadGestureMediaAction.PLAY_PAUSE -> MediaControl.sendPlayPause()
+        HeadGestureMediaAction.NEXT -> MediaControl.sendNext()
+        HeadGestureMediaAction.PREVIOUS -> MediaControl.sendPrevious()
+        HeadGestureMediaAction.VOLUME_UP -> MediaControl.volumeUp()
+        HeadGestureMediaAction.VOLUME_DOWN -> MediaControl.volumeDown()
+        null -> false
+    }
+
+    private fun feedbackState(value: String, holdMs: Long) {
+        state(value)
+        mediaFeedbackJob?.cancel()
+        mediaFeedbackJob = CoroutineScope(Dispatchers.Default).launch {
+            delay(holdMs)
+            synchronized(lock) {
+                ensureActive()
+                if (tracking && mode == Mode.MEDIA) state("tracking")
+            }
+        }
+    }
+
+    private fun resetMediaConfirmation() {
+        pendingMediaGesture = null
+        pendingMediaAt = 0L
+        mediaFeedbackJob?.cancel()
+        mediaFeedbackJob = null
+    }
+
     private fun stop() {
         timeout?.cancel()
         timeout = null
         if (tracking) stream.release(HeadTrackingStream.Owner.CALL)
         tracking = false
+        mode = null
         detector.reset()
+        resetMediaConfirmation()
     }
 
     fun close() {

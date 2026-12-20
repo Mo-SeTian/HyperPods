@@ -19,6 +19,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,7 @@ import moe.chenxy.hyperpods.utils.data.BatteryParams
 import moe.chenxy.hyperpods.utils.data.EarDetectionParams
 import moe.chenxy.hyperpods.utils.data.HyperPodsAction
 import moe.chenxy.hyperpods.utils.data.HyperPodsPrefsKey
+import moe.chenxy.hyperpods.utils.HeadGestureMediaAction
 import moe.chenxy.hyperpods.ui.components.DashboardNavigation
 import moe.chenxy.hyperpods.ui.components.ModuleWarningCard
 import moe.chenxy.hyperpods.ui.components.rememberModuleCheck
@@ -87,6 +89,9 @@ fun MainUI() {
     var conversationPhoneVolume by remember { mutableStateOf(initialPolicy.conversationVolume) }
     var conversationPauseMedia by remember { mutableStateOf(initialPolicy.conversationPauseMedia) }
     var headGestures by remember { mutableStateOf(initialPolicy.headGestures) }
+    var headGestureMedia by remember { mutableStateOf(initialPolicy.headGestureMedia) }
+    var headGestureNod by remember { mutableIntStateOf(initialPolicy.headGestureNod) }
+    var headGestureShake by remember { mutableIntStateOf(initialPolicy.headGestureShake) }
     var lowBatterySettings by remember { mutableStateOf(initialPolicy.lowBattery) }
     var diagnostics by remember { mutableStateOf<Bundle?>(null) }
     val personlizedVolume = remember { mutableStateOf(false) }
@@ -337,6 +342,18 @@ fun MainUI() {
             onHeadGesturesChange = {
                 if (savePolicy(AppPreferences.read(context).copy(headGestures = it))) headGestures = it
             },
+            headGestureMedia = headGestureMedia,
+            onHeadGestureMediaChange = {
+                if (savePolicy(AppPreferences.read(context).copy(headGestureMedia = it))) headGestureMedia = it
+            },
+            headGestureNod = headGestureNod,
+            onHeadGestureNodChange = {
+                if (savePolicy(AppPreferences.read(context).copy(headGestureNod = it))) headGestureNod = it
+            },
+            headGestureShake = headGestureShake,
+            onHeadGestureShakeChange = {
+                if (savePolicy(AppPreferences.read(context).copy(headGestureShake = it))) headGestureShake = it
+            },
             onConversationPhoneVolumeChange = {
                 if (savePolicy(AppPreferences.read(context).copy(conversationVolume = it))) conversationPhoneVolume = it
             },
@@ -390,6 +407,12 @@ fun AppHorizontalPager(
     onConversationPauseMediaChange: (Boolean) -> Unit = {},
     headGestures: Boolean = false,
     onHeadGesturesChange: (Boolean) -> Unit = {},
+    headGestureMedia: Boolean = false,
+    onHeadGestureMediaChange: (Boolean) -> Unit = {},
+    headGestureNod: Int = HeadGestureMediaAction.PLAY_PAUSE.id,
+    onHeadGestureNodChange: (Int) -> Unit = {},
+    headGestureShake: Int = HeadGestureMediaAction.NEXT.id,
+    onHeadGestureShakeChange: (Int) -> Unit = {},
     onAllowOffChange: (Boolean) -> Unit = {},
     onSettingChange: (String, Int) -> Unit = { _, _ -> },
     diagnostics: Bundle? = null,
@@ -419,6 +442,9 @@ fun AppHorizontalPager(
                                 lowBatterySettings = lowBatterySettings, onLowBatterySettingsChange = onLowBatterySettingsChange,
                                 onConversationPhoneVolumeChange = onConversationPhoneVolumeChange,
                                 headGestures = headGestures, onHeadGesturesChange = onHeadGesturesChange,
+                                headGestureMedia = headGestureMedia, onHeadGestureMediaChange = onHeadGestureMediaChange,
+                                headGestureNod = headGestureNod, onHeadGestureNodChange = onHeadGestureNodChange,
+                                headGestureShake = headGestureShake, onHeadGestureShakeChange = onHeadGestureShakeChange,
                                 onSettingChange = onSettingChange, diagnostics = diagnostics,
                                 customEqState = customEqState, onCustomEqChange = onCustomEqChange,
                                 padding = padding,
