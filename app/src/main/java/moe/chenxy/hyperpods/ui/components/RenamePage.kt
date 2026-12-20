@@ -1,91 +1,78 @@
 package moe.chenxy.hyperpods.ui.components
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.lerp
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
 import kotlinx.coroutines.delay
 import moe.chenxy.hyperpods.R
-import top.yukonga.miuix.kmp.basic.ButtonDefaults.buttonColorsPrimary
-import top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.extra.SuperBottomSheet
-import top.yukonga.miuix.kmp.extra.SuperDialog
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.icons.useful.Cancel
 import top.yukonga.miuix.kmp.icon.icons.useful.Confirm
-import top.yukonga.miuix.kmp.icon.icons.useful.Edit
 
+/**
+ * Rename sheet. The host must place this outside any focusable Popup: opening a
+ * second window from inside the popup makes the popup lose focus and disposes
+ * the sheet together with its IME connection.
+ */
 @Composable
-fun RenamePod(cardModifier: Modifier, onNameChange: (String) -> Unit, deviceName: String, compact: Boolean = false, pending: Boolean = false) {
-    val showBottomSheet = remember { mutableStateOf(false) }
+fun RenamePod(
+    show: MutableState<Boolean>,
+    onNameChange: (String) -> Unit,
+    deviceName: String,
+    pending: Boolean = false,
+) {
     val focusRequester = remember { FocusRequester() }
     var text by remember { mutableStateOf(deviceName) }
 
-    if (compact) {
-        IconButton(onClick = { text = deviceName; showBottomSheet.value = true }, enabled = !pending, modifier = cardModifier) {
-            Icon(MiuixIcons.Useful.Edit, contentDescription = stringResource(R.string.rename_title))
+    LaunchedEffect(show.value) {
+        if (show.value) {
+            text = deviceName
+            delay(500)
+            focusRequester.requestFocus()
         }
-    } else Box(modifier = cardModifier) {
-        MinimalLink(
-            title = stringResource(R.string.rename_title),
-            titleColor = Fidelity.accent(),
-            onClick = {
-                text = deviceName
-                showBottomSheet.value = !showBottomSheet.value
-            }, enabled = !pending,
-        )
     }
 
     CustomSuperBottomSheet(
-        show = showBottomSheet,
+        show = show,
         onDismissRequest = {
             focusRequester.freeFocus()
-            showBottomSheet.value = false
+            show.value = false
         },
         leftAction = {
             IconButton(
-                onClick = { showBottomSheet.value = false },
+                onClick = {
+                    focusRequester.freeFocus()
+                    show.value = false
+                },
             ) {
                 Icon(
                     imageVector = MiuixIcons.Useful.Cancel,
                     contentDescription = stringResource(android.R.string.cancel)
                 )
-
             }
         },
         rightAction = {
             IconButton(
                 enabled = !pending && text.trim().isNotEmpty() && '\u0000' !in text && text.trim().toByteArray().size <= 255,
                 onClick = {
-                    showBottomSheet.value = false
-                    if (text.trim() != deviceName) {
-                        onNameChange(text.trim())
+                    val newName = text.trim()
+                    focusRequester.freeFocus()
+                    show.value = false
+                    if (newName != deviceName) {
+                        onNameChange(newName)
                     }
                 },
             ) {
@@ -108,10 +95,5 @@ fun RenamePod(cardModifier: Modifier, onNameChange: (String) -> Unit, deviceName
                 text = it
             },
         )
-
-        LaunchedEffect(Unit) {
-            delay(500)
-            focusRequester.requestFocus()
-        }
     }
 }

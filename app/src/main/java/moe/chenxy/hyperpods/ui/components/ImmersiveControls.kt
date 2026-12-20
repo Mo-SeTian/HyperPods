@@ -72,6 +72,7 @@ fun DeviceHero(name: String, model: AirPodsBase?, battery: BatteryParams, ears: 
     diagnostics: Bundle?, renameBlocked: Boolean, onRename: (String) -> Unit) {
     val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
+    val renameSheet = remember { mutableStateOf(false) }
     val visibility = remember { MutableTransitionState(false) }.apply { targetState = expanded }
     rememberUiForeground { expanded = false }
     BackHandler(expanded) { expanded = false }
@@ -114,7 +115,15 @@ fun DeviceHero(name: String, model: AirPodsBase?, battery: BatteryParams, ears: 
                             FidelityText(model?.name?.replace(" with Magsafe Charging Case (", " · ")?.removeSuffix(")")
                                 ?: stringResource(R.string.settings_reading), Modifier.padding(top = 4.dp, bottom = 12.dp), size = 12, color = Fidelity.muted())
                             FidelityDivider()
-                            RenamePod(Modifier.fillMaxWidth(), onRename, name, pending = renameBlocked || !expanded)
+                            MinimalLink(
+                                title = stringResource(R.string.rename_title),
+                                titleColor = Fidelity.accent(),
+                                enabled = !renameBlocked,
+                                onClick = {
+                                    expanded = false
+                                    renameSheet.value = true
+                                },
+                            )
                             FidelityDivider()
                             MinimalLink(stringResource(R.string.redesign_bluetooth), enabled = expanded, titleColor = Fidelity.accent()) {
                                 expanded = false
@@ -140,6 +149,7 @@ fun DeviceHero(name: String, model: AirPodsBase?, battery: BatteryParams, ears: 
                 }
             }
         }
+        RenamePod(show = renameSheet, onNameChange = onRename, deviceName = name, pending = renameBlocked)
     }
 }
 
