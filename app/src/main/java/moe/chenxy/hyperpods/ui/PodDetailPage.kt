@@ -344,9 +344,11 @@ fun PodDetailPage(
                                 FidelityDivider()
                             }
                         }
-                        FidelityMicrophoneRow(stringResource(R.string.microphone), listOf(stringResource(R.string.microphone_auto),
-                            stringResource(R.string.microphone_left), stringResource(R.string.microphone_right)),
-                            if (Key.MICROPHONE_MODE in settings) microphoneMode else -1, ready(Key.MICROPHONE_MODE), onMicrophoneModeChange)
+                        if (PodsSettings.supports(Key.MICROPHONE_MODE, model)) FidelityMicrophoneRow(
+                            stringResource(R.string.microphone), listOf(stringResource(R.string.microphone_auto),
+                                stringResource(R.string.microphone_left), stringResource(R.string.microphone_right)),
+                            if (Key.MICROPHONE_MODE in settings) microphoneMode else -1,
+                            ready(Key.MICROPHONE_MODE), onMicrophoneModeChange)
                         if (earDetectionEnable) {
                             FidelityDivider()
                             MinimalToggle(stringResource(R.string.fidelity_speaker), stringResource(R.string.fidelity_speaker_summary),
@@ -400,10 +402,11 @@ fun PodDetailPage(
                 }
 
                 if (page == 10) item(key = "more_battery_reminders") {
+                    val overEar = model?.isOverEar == true
                     FidelitySection(stringResource(R.string.battery_reminder_title), modifier = titleModifier)
                     Card(modifier = cardModifier) {
                         MinimalToggle(title = stringResource(R.string.battery_reminder_ears),
-                            summary = stringResource(R.string.battery_reminder_ears_summary),
+                            summary = stringResource(if (overEar) R.string.battery_reminder_headset_summary else R.string.battery_reminder_ears_summary),
                             checked = lowBatterySettings.earsEnabled,
                             onCheckedChange = { onLowBatterySettingsChange(lowBatterySettings.copy(earsEnabled = it)) })
                         MinimalDropdown(title = stringResource(R.string.battery_reminder_ears_threshold),
@@ -411,15 +414,17 @@ fun PodDetailPage(
                             selectedIndex = LowBatteryReminder.thresholds.indexOf(lowBatterySettings.earsThreshold),
                             enabled = lowBatterySettings.earsEnabled,
                             onSelectedIndexChange = { onLowBatterySettingsChange(lowBatterySettings.copy(earsThreshold = LowBatteryReminder.thresholds[it])) })
-                        MinimalToggle(title = stringResource(R.string.battery_reminder_case),
-                            summary = stringResource(R.string.battery_reminder_case_summary),
-                            checked = lowBatterySettings.caseEnabled,
-                            onCheckedChange = { onLowBatterySettingsChange(lowBatterySettings.copy(caseEnabled = it)) })
-                        MinimalDropdown(title = stringResource(R.string.battery_reminder_case_threshold),
-                            items = LowBatteryReminder.thresholds.map { "$it%" },
-                            selectedIndex = LowBatteryReminder.thresholds.indexOf(lowBatterySettings.caseThreshold),
-                            enabled = lowBatterySettings.caseEnabled,
-                            onSelectedIndexChange = { onLowBatterySettingsChange(lowBatterySettings.copy(caseThreshold = LowBatteryReminder.thresholds[it])) })
+                        if (!overEar) {
+                            MinimalToggle(title = stringResource(R.string.battery_reminder_case),
+                                summary = stringResource(R.string.battery_reminder_case_summary),
+                                checked = lowBatterySettings.caseEnabled,
+                                onCheckedChange = { onLowBatterySettingsChange(lowBatterySettings.copy(caseEnabled = it)) })
+                            MinimalDropdown(title = stringResource(R.string.battery_reminder_case_threshold),
+                                items = LowBatteryReminder.thresholds.map { "$it%" },
+                                selectedIndex = LowBatteryReminder.thresholds.indexOf(lowBatterySettings.caseThreshold),
+                                enabled = lowBatterySettings.caseEnabled,
+                                onSelectedIndexChange = { onLowBatterySettingsChange(lowBatterySettings.copy(caseThreshold = LowBatteryReminder.thresholds[it])) })
+                        }
                         Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             FidelityText(stringResource(R.string.battery_reminder_rules), size = 16, weight = FontWeight.SemiBold)
                             FidelityText(stringResource(R.string.battery_reminder_rules_summary), size = 12, color = Fidelity.muted())

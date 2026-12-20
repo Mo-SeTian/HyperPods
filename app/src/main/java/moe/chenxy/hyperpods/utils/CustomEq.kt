@@ -30,7 +30,7 @@ data class CustomEq(val state: Int = RECOMMENDED, val low: Int = 50, val mid: In
 
         fun supportsModel(model: AirPodsBase?): Boolean = model is AirPods4 || model is AirPods4ANC ||
             model is AirPods5 || model is AirPods5WCC || model is AirPodsPro2Lightning ||
-            model is AirPodsPro2USBC || model is AirPodsPro3
+            model is AirPodsPro2USBC || model is AirPodsPro3 || model is AirPodsMax2
 
         // LibrePods android/rewrite (AppleSettingsScreen.kt, 3d4d270, line 464)
         // requires version3 to start with generation 9 or newer. Numeric AACP

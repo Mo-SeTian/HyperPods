@@ -30,9 +30,14 @@ object PodsIslandData {
     data class ExpandedText(val title: String, val content: String, val hintContent: String)
 
     fun expandedText(battery: BatteryParams, leftLabel: String, rightLabel: String,
-        caseLabel: String, warning: String = ""): ExpandedText {
+        caseLabel: String, warning: String = "", headsetLabel: String = "Headphones"): ExpandedText {
         fun ear(label: String, value: PodBatteryParams?) = "$label：${batteryText(value)}" +
             (if (value?.isCharging == true) " ⚡" else "")
+        if (battery.singleBattery) {
+            val title = "$headsetLabel：${batteryText(battery.left)}" +
+                (if (battery.left?.isCharging == true) " ⚡" else "")
+            return ExpandedText(title, warning, "HyperPods")
+        }
         val case = battery.case
         val caseText = if (case?.isConnected == true && case.battery in 0..100 &&
             (battery.left?.isInCase == true || battery.right?.isInCase == true))
@@ -50,15 +55,22 @@ object PodsIslandData {
             .put("picInfo", JSONObject().put("type", 1).put("pic", icon))
             .put("textInfo", JSONObject().put("title", batteryText(value)))
 
+        val area = JSONObject()
         // HyperOS 4 IslandTemplateFactory accepts type 1 on the left only.
         // Right type 2 is text followed by an icon (IslandImageTextView2Holder).
+        // BigIslandArea supports a left-only layout, so a single-battery
+        // headset does not need to fake a second module.
+        if (battery.singleBattery) {
+            area.put("imageTextInfoLeft", ear(1, LEFT_ICON, battery.left))
+        } else {
+            area.put("imageTextInfoLeft", ear(1, LEFT_ICON, battery.left))
+            area.put("imageTextInfoRight", ear(2, RIGHT_ICON, battery.right))
+        }
         return JSONObject()
             .put("islandProperty", 1)
             .put("islandTimeout", 3600)
             .put("maxSize", false)
-            .put("bigIslandArea", JSONObject()
-                .put("imageTextInfoLeft", ear(1, LEFT_ICON, battery.left))
-                .put("imageTextInfoRight", ear(2, RIGHT_ICON, battery.right)))
+            .put("bigIslandArea", area)
             .put("smallIslandArea", JSONObject().put("picInfo", JSONObject()
                 .put("type", 1).put("pic", "miui.focus.pic_mark_v2")))
     }

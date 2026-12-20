@@ -50,14 +50,18 @@ object PodsSettings {
     fun supports(key: String, model: AirPodsBase?): Boolean {
         model ?: return false
         return when (key) {
-            NOISE_MODE, Key.LISTENING_MODE_BYTE, Key.SINGLE_POD_ANC -> Capability.LISTENING_MODE in model.capabilities
+            NOISE_MODE, Key.LISTENING_MODE_BYTE -> Capability.LISTENING_MODE in model.capabilities
+            // A single-body headset has no second earbud to keep noise cancellation on.
+            Key.SINGLE_POD_ANC -> Capability.LISTENING_MODE in model.capabilities && !model.isOverEar
             Key.PERSONLIZED_VOLUME -> Capability.ADAPTIVE_VOLUME in model.capabilities
             Key.CONVERSATION_AWARENESS -> Capability.CONVERSATION_AWARENESS in model.capabilities
             Key.SLEEP_DETECTION -> Capability.SLEEP_DETECTION in model.capabilities
             Key.ADAPTIVE_AUDIO_LEVEL -> Capability.ADAPTIVE_AUDIO in model.capabilities
             Key.ADJUST_VOLUME_BY_SWIPER -> Capability.SWIPE_FOR_VOLUME in model.capabilities
             Key.ALLOW_OFF_OPTION -> Capability.LOUD_SOUND_REDUCTION in model.capabilities
-            Key.MICROPHONE_MODE -> true
+            // PodTide's A3454 profile has no microphone-side setting; headset
+            // reports would not contain it and the write would be ignored.
+            Key.MICROPHONE_MODE -> !model.isOverEar
             Key.PRESS_SPEED, Key.HOLD_DURATION -> model !is AirPods && model !is AirPods2
             Key.SWIPE_SPEED -> Capability.SWIPE_FOR_VOLUME in model.capabilities
             Key.CHIME_VOLUME -> true

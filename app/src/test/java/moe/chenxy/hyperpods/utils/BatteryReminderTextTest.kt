@@ -14,6 +14,15 @@ class BatteryReminderTextTest {
         `when`(it.getString(R.string.dashboard_left)).thenReturn("Left")
         `when`(it.getString(R.string.dashboard_right)).thenReturn("Right")
         `when`(it.getString(R.string.dashboard_case)).thenReturn("Case")
+        `when`(it.getString(R.string.dashboard_headphones)).thenReturn("Headphones")
+    }
+
+    @Test fun headsetUsesOneLabelInsteadOfLeftOrRight() {
+        `when`(resources.getString(R.string.battery_reminder_low_message, "Headphones 18%"))
+            .thenReturn("Low battery: Headphones 18%. Please charge.")
+        val params = BatteryParams(PodBatteryParams(18), PodBatteryParams(18), singleBattery = true)
+        assertEquals("Low battery: Headphones 18%. Please charge.",
+            BatteryReminderText.format(resources, params, listOf(C.LEFT)))
     }
 
     @Test fun mergedTextContainsIndependentReadingsWithoutDeviceIdentity() {

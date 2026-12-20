@@ -176,6 +176,9 @@ class AirPodsNotifications {
         private var case = Battery(BatteryComponent.CASE, -1, BatteryStatus.DISCONNECTED)
         var primaryComponent: Int? = null
             private set
+        /** Set when the last packet carried a single headset battery (AirPods Max). */
+        var isSingleBattery: Boolean = false
+            private set
         private val reportedAt = mutableMapOf<Int, Long>()
 
         fun lastValidReportAt(component: Int): Long = reportedAt[component] ?: 0
@@ -185,6 +188,7 @@ class AirPodsNotifications {
             second = Battery(BatteryComponent.RIGHT, -1, BatteryStatus.DISCONNECTED)
             case = Battery(BatteryComponent.CASE, -1, BatteryStatus.DISCONNECTED)
             primaryComponent = null
+            isSingleBattery = false
             reportedAt.clear()
         }
 
@@ -200,6 +204,32 @@ class AirPodsNotifications {
 
         fun setBattery(data: ByteArray, receivedAt: Long = System.currentTimeMillis()): Boolean {
             if (!isBatteryData(data)) return false
+            val count = data[6].toInt() and 0xff
+            // AirPods Max send one headset record (component 0x01) instead of
+            // the left/right/case trio. Mirror it so existing callers still see
+            // a left/right pair; the UI collapses the two equal values back to one.
+            if (count == 1) {
+                val base = 7
+                val component = data[base].toInt() and 0xff
+                if (component != BatteryComponent.LEFT && component != BatteryComponent.RIGHT &&
+                    component != BatteryComponent.CASE) {
+                    val status = data[base + 3].toInt() and 0xff
+                    val previous = first
+                    val level = if (status == BatteryStatus.DISCONNECTED || status == BatteryStatus.NEED_AGAIN)
+                        previous.level else data[base + 2].toInt() and 0xff
+                    first = Battery(BatteryComponent.LEFT, level, status)
+                    second = Battery(BatteryComponent.RIGHT, level, status)
+                    case = Battery(BatteryComponent.CASE, -1, BatteryStatus.DISCONNECTED)
+                    primaryComponent = BatteryComponent.LEFT
+                    isSingleBattery = true
+                    if (level in 0..100 && status in listOf(BatteryStatus.CHARGING, BatteryStatus.NOT_CHARGING)) {
+                        reportedAt[BatteryComponent.LEFT] = receivedAt.coerceAtLeast(0)
+                        reportedAt[BatteryComponent.RIGHT] = receivedAt.coerceAtLeast(0)
+                    }
+                    return true
+                }
+            }
+            isSingleBattery = false
             // Like LibrePods, the first ear record identifies the primary pod.
             // Case-only updates retain the previous mapping.
             (7 until data.size step 5).map { data[it].toInt() and 0xff }

@@ -852,6 +852,12 @@ object L2CAPController {
     private fun isReadyToPlay(): Boolean {
         val left = currentEarDetectionParams.left
         val right = currentEarDetectionParams.right
+        // A single-body headset (AirPods Max) is worn as one unit: either cup
+        // sensor reporting "in ear" is enough.
+        if (AirPodsNotifications.BatteryNotification.isSingleBattery ||
+            currentPodsInfo?.modelNumber?.let(AirPodsModels::getModelByModelNumber)?.isOverEar == true) {
+            return left == EarDetectionStatus.IN_EAR || right == EarDetectionStatus.IN_EAR
+        }
         return if (isInCaseStatus(left) || isInCaseStatus(right)) {
             left == EarDetectionStatus.IN_EAR || right == EarDetectionStatus.IN_EAR
         } else {
@@ -995,7 +1001,9 @@ object L2CAPController {
         }
 
         val shouldShowToast = !mShowedConnectedToast || (lastCaseConnected != case.isConnected && !lastCaseConnected)
-        val batteryParams = batteryWithWear(BatteryParams(left, right, case))
+        val single = AirPodsNotifications.BatteryNotification.isSingleBattery ||
+            currentPodsInfo?.modelNumber?.let(AirPodsModels::getModelByModelNumber)?.isOverEar == true
+        val batteryParams = batteryWithWear(BatteryParams(left, right, case, single))
         currentBatteryParams = batteryParams
         batteryStateValid = left.isConnected || right.isConnected
 
@@ -1008,8 +1016,11 @@ object L2CAPController {
         }
         lastCaseConnected = case.isConnected
         // Only records from this packet may trigger/rearm a reminder, never other cached components.
-        val fresh = if (AirPodsNotifications.BatteryNotification.isBatteryData(packet))
-            (7 until packet.size step 5).map { packet[it].toInt() and 0xff }.toIntArray() else intArrayOf()
+        val fresh = if (AirPodsNotifications.BatteryNotification.isBatteryData(packet)) {
+            // The headset component (0x01) has no left/right slot; map it to LEFT.
+            if (single) intArrayOf(BatteryComponent.LEFT)
+            else (7 until packet.size step 5).map { packet[it].toInt() and 0xff }.toIntArray()
+        } else intArrayOf()
         MiuiStrongToastUtil.showPodsNotificationByMiuiBt(mContext, batteryParams, mDevice, lowBatterySettings, fresh,
             modelNumber = currentPodsInfo?.modelNumber)
         changeUIBatteryStatus(batteryParams)
@@ -1031,10 +1042,15 @@ object L2CAPController {
 
     private fun batteryWithWear(params: BatteryParams): BatteryParams {
         if (!earDetectionStateValid || !::currentEarDetectionParams.isInitialized) return params
+        val single = AirPodsNotifications.BatteryNotification.isSingleBattery ||
+            currentPodsInfo?.modelNumber?.let(AirPodsModels::getModelByModelNumber)?.isOverEar == true
         fun update(battery: PodBatteryParams?, wear: Byte): PodBatteryParams? {
-            val inCase = isInCaseStatus(wear)
-            // An earbud can retain its last charging report after leaving the case.
-            return battery?.copy(isInCase = inCase, isCharging = inCase && battery.rawStatus == BatteryStatus.CHARGING)
+            // Over-ear headphones have no charging case; their charging state
+            // comes directly from the headset report.
+            val inCase = !single && isInCaseStatus(wear)
+            return battery?.copy(isInCase = inCase,
+                isCharging = if (single) battery.rawStatus == BatteryStatus.CHARGING
+                    else inCase && battery.rawStatus == BatteryStatus.CHARGING)
         }
         return params.copy(left = update(params.left, currentEarDetectionParams.left),
             right = update(params.right, currentEarDetectionParams.right))

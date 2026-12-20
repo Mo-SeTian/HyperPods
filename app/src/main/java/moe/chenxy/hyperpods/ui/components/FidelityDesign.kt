@@ -125,11 +125,17 @@ fun FidelityConnected(text: String, ready: Boolean, modifier: Modifier = Modifie
 }
 
 @Composable
-fun FidelityProduct(model: AirPodsBase?, showCase: Boolean, modifier: Modifier = Modifier) {
+fun FidelityProduct(model: AirPodsBase?, showCase: Boolean, modifier: Modifier = Modifier,
+    singleBattery: Boolean = false) {
     Box(modifier, contentAlignment = Alignment.Center) {
-        if (showCase && model != null) Image(painterResource(model.caseRes), null,
-            Modifier.fillMaxWidth(.58f).fillMaxHeight(.68f).align(Alignment.TopCenter))
-        ModelArtwork(model, Modifier.fillMaxWidth(.9f).fillMaxHeight(.77f).align(Alignment.BottomCenter))
+        if (model?.isOverEar == true || singleBattery) {
+            Image(painterResource(model?.budsRes ?: R.drawable.dashboard_headphones), null,
+                Modifier.fillMaxWidth(.78f).fillMaxHeight(.95f))
+        } else {
+            if (showCase && model != null) Image(painterResource(model.caseRes), null,
+                Modifier.fillMaxWidth(.58f).fillMaxHeight(.68f).align(Alignment.TopCenter))
+            ModelArtwork(model, Modifier.fillMaxWidth(.9f).fillMaxHeight(.77f).align(Alignment.BottomCenter))
+        }
     }
 }
 

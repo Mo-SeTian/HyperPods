@@ -40,6 +40,20 @@ class PodsIslandDataTest {
         assertFalse(island.toString().contains("99%"))
     }
 
+    @Test fun singleBatteryHeadsetUsesOneIslandModuleAndOneFooter() {
+        val params = BatteryParams(
+            left = PodBatteryParams(80, isConnected = true, isCharging = true),
+            right = PodBatteryParams(80, isConnected = true, isCharging = true),
+            singleBattery = true
+        )
+        val big = PodsIslandData.build(params).getJSONObject("bigIslandArea")
+        assertEquals("80%", big.getJSONObject("imageTextInfoLeft").getJSONObject("textInfo").getString("title"))
+        assertFalse(big.has("imageTextInfoRight"))
+        val expanded = PodsIslandData.expandedText(params, "左", "右", "充电盒", "", "耳机")
+        assertEquals("耳机：80% ⚡", expanded.title)
+        assertEquals("HyperPods", expanded.hintContent)
+    }
+
     @Test fun unknownEarKeepsItsSideWithoutInventingZero() {
         val big = PodsIslandData.build(BatteryParams(
             left = null, right = PodBatteryParams(0, isConnected = true)
