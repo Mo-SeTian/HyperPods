@@ -37,4 +37,22 @@ class PodsIslandLayoutTest {
         assertNotNull(old.symmetric(false, contentWidth = 100))
         assertNull(old.symmetric(false, contentWidth = 110))
     }
+
+    @Test fun hyperOs3CoexistenceAdoptsTheNormalGeometryAndItsRounding() {
+        // Actual measurements with 97% on the right: normal X is (1080-357)/2=361,
+        // while trimming the 39px surplus from the coexistence state gives 362.
+        val normal = PodsIslandLayout(147, 147, 357, 361)
+        assertEquals(normal, PodsIslandLayout(186, 147, 396, 323).adoptingNormal(normal))
+
+        // Both sides "--": normal width stays at the 251px system minimum.
+        val minimum = PodsIslandLayout(94, 94, 251, 414)
+        assertEquals(minimum, PodsIslandLayout(118, 79, 260, 391).adoptingNormal(minimum))
+    }
+
+    @Test fun invalidNormalGeometryIsNotUsed() {
+        val old = PodsIslandLayout(186, 147, 396, 323)
+        for (normal in listOf(PodsIslandLayout(0, 0, 0, 0), PodsIslandLayout(147, 100, 357, 361),
+            PodsIslandLayout(94, 94, 188, 414), PodsIslandLayout(-1, -1, 200, 0)))
+            assertNull(old.adoptingNormal(normal))
+    }
 }
