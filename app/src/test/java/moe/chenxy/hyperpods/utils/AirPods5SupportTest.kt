@@ -7,10 +7,11 @@ import org.junit.Test
 
 class AirPods5SupportTest {
     @Test fun wirelessArtworkMatchesLibrePodsInsteadOfDuplicatingProAssets() {
+        // Left/right use the same square canvas padding as the other status-island icons.
         val hashes = mapOf(
             "buds" to "a33bdef8f19daaa397976837e95db6f529d2523bb0c07aab971de9f2637a458a",
-            "left" to "ef6aaf7c80c38ceb4250fcfc860785b69849550b907158d12bcc83737307349e",
-            "right" to "82f005398272a763e7f03322eb4f830c4c8d8a9fa763f66f5d5fc12c6034b57b",
+            "left" to "3d9c43580a609b9bb31c4e2bfc97ab5a0486a526543ce7856b4e7afc9993b128",
+            "right" to "3b624bcce98c8c2dfa6d0391816de1df5cb703839c62f550b9dfaa46251b1a5f",
             "case" to "781652acc41d187aba12c141d1da77e7f07b1a1c50a769ba400ff7337eb34b1b",
         )
         hashes.forEach { (part, expected) ->
