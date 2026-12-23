@@ -74,6 +74,7 @@ object L2CAPController {
     private const val MAX_CONTROL_RETRIES = 3
     private const val CONTROL_CONNECT_TIMEOUT_MS = 12000L
     private const val CASE_STATUS_QUIET_MS = 20000L
+    private const val CONVERSATION_TIMEOUT_MS = 15000L
 
     // Basic Object
     private var socket: BluetoothSocket? = null
@@ -2204,7 +2205,7 @@ object L2CAPController {
         conversationTimeout?.cancel()
         val generation = audioSessionId
         conversationTimeout = CoroutineScope(Dispatchers.Default).launch {
-            delay(30000)
+            delay(CONVERSATION_TIMEOUT_MS)
             synchronized(this@L2CAPController) {
                 ensureActive()
                 if (audioSessionId == generation) resetConversationVolume()
