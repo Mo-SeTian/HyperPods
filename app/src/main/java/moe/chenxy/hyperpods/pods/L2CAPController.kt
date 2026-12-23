@@ -61,6 +61,7 @@ import moe.chenxy.hyperpods.utils.data.EarDetectionParams
 import moe.chenxy.hyperpods.utils.data.HyperPodsAction
 import moe.chenxy.hyperpods.utils.data.HyperPodsPrefsKey
 import moe.chenxy.hyperpods.utils.data.PodBatteryParams
+import java.lang.reflect.Constructor
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1369,11 +1370,22 @@ object L2CAPController {
         val uuid = ParcelUuid.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a")
 
         fun getBtSocket(): BluetoothSocket {
-            // Android 17 removed the six-argument convenience constructor on this
-            // build and added BluetoothAdapter before BluetoothDevice. Find its
-            // extended equivalent while keeping TYPE_L2CAP (3):
-            // BluetoothDevice.createL2capChannel() now creates TYPE_LE (4).
-            val prefix = arrayOf(
+            // Android 15/16 (HyperOS 3) uses the device-first constructor:
+            //   BluetoothSocket(BluetoothDevice, type, auth, encrypt, psm, uuid, ...)
+            // Android 17 removed it and added BluetoothAdapter before BluetoothDevice.
+            // Older releases used the type-first variant:
+            //   BluetoothSocket(type, auth, encrypt, BluetoothDevice, psm, uuid, ...)
+            // Pick the shortest constructor matching any known layout, keeping TYPE_L2CAP (3):
+            // BluetoothDevice.createL2capChannel() creates TYPE_LE (4).
+            val deviceFirst = arrayOf<Class<*>?>(
+                BluetoothDevice::class.java,
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                ParcelUuid::class.java,
+            )
+            val adapterFirst = arrayOf<Class<*>?>(
                 BluetoothAdapter::class.java,
                 BluetoothDevice::class.java,
                 Int::class.javaPrimitiveType,
@@ -1382,35 +1394,47 @@ object L2CAPController {
                 Int::class.javaPrimitiveType,
                 ParcelUuid::class.java,
             )
-            val constructor = BluetoothSocket::class.java.declaredConstructors
-                .filter { it.parameterTypes.size >= prefix.size }
-                .filter { candidate ->
-                    prefix.indices.all { candidate.parameterTypes[it] == prefix[it] }
-                }
-                .minByOrNull { it.parameterCount }
-                ?: throw NoSuchMethodException(
-                    "No compatible classic L2CAP BluetoothSocket constructor: " +
-                        BluetoothSocket::class.java.declaredConstructors.joinToString { it.toString() }
-                )
+            val typeFirst = arrayOf<Class<*>?>(
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                BluetoothDevice::class.java,
+                Int::class.javaPrimitiveType,
+                ParcelUuid::class.java,
+            )
 
-            val args = constructor.parameterTypes.mapIndexed { index, type ->
-                when (index) {
-                    0 -> BluetoothAdapter.getDefaultAdapter()
-                    1 -> device
-                    2 -> 3 // BluetoothSocket.TYPE_L2CAP (classic BR/EDR)
-                    3, 4 -> true // authenticated and encrypted
-                    5 -> 0x1001 // AirPods AAP PSM
-                    6 -> uuid
-                    else -> when (type) {
-                        Boolean::class.javaPrimitiveType -> false
-                        Int::class.javaPrimitiveType -> 0
-                        Long::class.javaPrimitiveType -> 0L
-                        String::class.java -> "HyperPods"
-                        android.content.AttributionSource::class.java -> context.attributionSource
-                        else -> null
+            fun find(prefix: Array<Class<*>?>, baseArgs: Array<Any?>): Pair<Constructor<*>, Array<Any?>>? {
+                val ctor = BluetoothSocket::class.java.declaredConstructors
+                    .filter { it.parameterTypes.size >= prefix.size }
+                    .filter { candidate ->
+                        prefix.indices.all { candidate.parameterTypes[it] == prefix[it] }
                     }
+                    .minByOrNull { it.parameterCount }
+                    ?: return null
+                return ctor to baseArgs
+            }
+
+            val (constructor, baseArgs) =
+                find(deviceFirst, arrayOf(device, 3, true, true, 0x1001, uuid))
+                    ?: find(adapterFirst, arrayOf(BluetoothAdapter.getDefaultAdapter(), device, 3, true,
+                        true, 0x1001, uuid))
+                    ?: find(typeFirst, arrayOf(3, true, true, device, 0x1001, uuid))
+                    ?: throw NoSuchMethodException(
+                        "No compatible classic L2CAP BluetoothSocket constructor: " +
+                            BluetoothSocket::class.java.declaredConstructors.joinToString { it.toString() }
+                    )
+
+            val args = Array<Any?>(constructor.parameterCount) { index ->
+                if (index < baseArgs.size) baseArgs[index]
+                else when (constructor.parameterTypes[index]) {
+                    Boolean::class.javaPrimitiveType -> false
+                    Int::class.javaPrimitiveType -> 0
+                    Long::class.javaPrimitiveType -> 0L
+                    String::class.java -> "HyperPods"
+                    android.content.AttributionSource::class.java -> context.attributionSource
+                    else -> null
                 }
-            }.toTypedArray()
+            }
             constructor.isAccessible = true
             Log.i(TAG, "using BluetoothSocket constructor: $constructor")
             return constructor.newInstance(*args) as BluetoothSocket
