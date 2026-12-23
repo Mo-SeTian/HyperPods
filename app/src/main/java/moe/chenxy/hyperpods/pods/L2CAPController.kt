@@ -74,7 +74,6 @@ object L2CAPController {
     private const val MAX_CONTROL_RETRIES = 3
     private const val CONTROL_CONNECT_TIMEOUT_MS = 12000L
     private const val CASE_STATUS_QUIET_MS = 20000L
-    private const val CONVERSATION_TIMEOUT_MS = 15000L
 
     // Basic Object
     private var socket: BluetoothSocket? = null
@@ -145,7 +144,6 @@ object L2CAPController {
     private var manualStatusProbe: Job? = null
     private var pendingRename: String? = null
     private var renameTimeout: Job? = null
-    private var conversationTimeout: Job? = null
     private var conversationRestoreJob: Job? = null
     private var headphoneRouteId: String? = null
     private var conversationRouteId: String? = null
@@ -1103,7 +1101,7 @@ object L2CAPController {
         conversationPauseMedia = enabled
         if (enabled && conversationAwarenessActive &&
             confirmedSettings()[HyperPodsPrefsKey.CONVERSATION_AWARENESS] == 1)
-            handleConversationMedia(1, wasActive = false)
+            handleConversationMedia(active = true, wasActive = false)
     }
 
     @Synchronized
@@ -1186,35 +1184,32 @@ object L2CAPController {
         override fun onConversationAwarenessReceived(conversationAwareness: ByteArray) {
             AirPodsNotifications.ConversationalAwarenessNotification.setData(conversationAwareness)
             val status = AirPodsNotifications.ConversationalAwarenessNotification.status.toInt()
+            val speaking = status == 1 || status == 2
+            val finished = status == 3 || status in 6..9
             val wasActive = conversationAwarenessActive
-            if (status in 1..3 || status in 6..9) {
-                conversationAwarenessActive = status in 1..3
-                if (conversationAwarenessActive) cancelSinglePodAncRestore()
+            if (speaking || finished) {
+                conversationAwarenessActive = speaking
+                if (speaking) cancelSinglePodAncRestore()
             }
-            if (conversationRecoveryWear != null && (status in 1..3 || status in 6..9))
-                conversationEndDuringRecovery = status in 6..9
+            if (conversationRecoveryWear != null && (speaking || finished))
+                conversationEndDuringRecovery = finished
             if (confirmedSettings()[HyperPodsPrefsKey.CONVERSATION_AWARENESS] != 1) return
-            if (status !in 1..3 && status !in 6..9) return
+            if (!speaking && !finished) return
             if (conversationPauseMedia) {
-                handleConversationMedia(status, wasActive)
+                handleConversationMedia(active = speaking, wasActive = wasActive)
                 return
             }
             if (!conversationPhoneVolume) return
             if (conversationRouteId != null && !conversationRouteIsSelected()) resetConversationVolume()
-            if (status in 1..3) {
+            if (speaking) {
                 // AACP reports can arrive while music is routed to the phone or
-                // another headset. Bind both ducking and restoration to our route.
-                conversationRouteId = selectedHeadphoneRouteId() ?: return
-                conversationRestoreJob?.cancel()
-                conversationRestoreJob = null
-            } else if (conversationRouteId == null) return
-            runCatching { conversationVolume.onStatus(status, smoothRestore = true) }
-                .onFailure { Log.w(TAG, "Unable to adjust conversation volume") }
-            if (status in 1..3) {
-                scheduleConversationTimeout()
+                // another headset. Bind both lowering and restoration to our route.
+                if (conversationRouteId == null) conversationRouteId = selectedHeadphoneRouteId() ?: return
+                if (conversationVolume.duck()) startConversationFade()
+                else if (!conversationVolume.hasOwnership) conversationRouteId = null
             } else {
-                conversationTimeout?.cancel()
-                smoothlyRestoreConversationVolume()
+                if (conversationVolume.restore(smooth = true)) startConversationFade()
+                else if (!conversationVolume.hasOwnership) conversationRouteId = null
             }
         }
 
@@ -2143,14 +2138,14 @@ object L2CAPController {
             (!earDetection || isReadyToPlay()) && !pausedAudio && !phoneInCall() &&
             audioManager?.mode == AudioManager.MODE_NORMAL
 
-    private fun handleConversationMedia(status: Int, wasActive: Boolean) {
+    private fun handleConversationMedia(active: Boolean, wasActive: Boolean) {
         if (conversationRecoveryWear != null) {
-            conversationEndDuringRecovery = status !in 1..3
+            conversationEndDuringRecovery = !active
             finishConversationRecovery()
             return
         }
         if (conversationRouteId != null && !conversationRouteIsSelected()) resetConversationVolume()
-        if (status in 1..3) {
+        if (active) {
             if (!wasActive) {
                 conversationRestoreJob?.cancel()
                 conversationRestoreJob = null
@@ -2166,14 +2161,12 @@ object L2CAPController {
                     conversationMedia = ConversationMedia(context).also { it.start() }
                 }
             }
-            if (conversationMedia != null) scheduleConversationTimeout()
         } else {
             finishConversationMedia()
         }
     }
 
     private fun finishConversationMedia() {
-        conversationTimeout?.cancel()
         val media = conversationMedia
         if (media == null || !canResumeConversationMedia() ||
             (!media.awaitingPause && audioManager?.isMusicActive != true)) {
@@ -2201,26 +2194,12 @@ object L2CAPController {
         }
     }
 
-    private fun scheduleConversationTimeout() {
-        conversationTimeout?.cancel()
-        val generation = audioSessionId
-        conversationTimeout = CoroutineScope(Dispatchers.Default).launch {
-            delay(CONVERSATION_TIMEOUT_MS)
-            synchronized(this@L2CAPController) {
-                ensureActive()
-                if (audioSessionId == generation) resetConversationVolume()
-            }
-        }
-    }
-
     private fun resetConversationVolume() {
         // Interruptions release pause ownership without starting any player.
         conversationMedia?.finish(resume = false)
         conversationMedia = null
         conversationRecoveryWear = null
         conversationEndDuringRecovery = false
-        conversationTimeout?.cancel()
-        conversationTimeout = null
         conversationRestoreJob?.cancel()
         conversationRestoreJob = null
         runCatching { conversationVolume.reset(restore = conversationRouteIsSelected()) }
@@ -2228,7 +2207,7 @@ object L2CAPController {
         conversationRouteId = null
     }
 
-    private fun smoothlyRestoreConversationVolume() {
+    private fun startConversationFade() {
         if (conversationRestoreJob?.isActive == true) return
         val generation = sessionId
         conversationRestoreJob = CoroutineScope(Dispatchers.Default).launch {
@@ -2240,8 +2219,9 @@ object L2CAPController {
                     else if (!conversationRouteIsSelected()) {
                         resetConversationVolume()
                         false
-                    } else runCatching { conversationVolume.restoreStep() }
-                        .onFailure { Log.w(TAG, "Unable to restore conversation volume") }.getOrDefault(false)
+                    } else runCatching { conversationVolume.step() }
+                        .onFailure { Log.w(TAG, "Unable to adjust conversation volume") }.getOrDefault(false)
+                        .also { if (!it && !conversationVolume.hasOwnership) conversationRouteId = null }
                 }
                 if (!more) return@launch
             }
