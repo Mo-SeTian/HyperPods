@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.SystemClock
-import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import android.telephony.SubscriptionManager
 import kotlinx.coroutines.CoroutineScope
@@ -17,15 +16,30 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import moe.chenxy.hyperpods.BuildConfig
+import moe.chenxy.hyperpods.utils.data.HyperPodsAction
 
-/** Runs in the scoped Bluetooth process, using its existing telephony permissions.
- * No root commands, dialer replacement, phone numbers or call records are needed.
+/** Runs in the scoped Bluetooth process for telephony state and headset control.
+ * Answer/decline is dispatched to the app process, where ANSWER_PHONE_CALLS can be granted.
  * The host's lock serializes receiver/timer callbacks with its socket lifecycle.
  */
 @SuppressLint("MissingPermission")
-@Suppress("DEPRECATION") // Same accept/reject API as LibrePods; no default-dialer role takeover.
+@Suppress("DEPRECATION")
 class HeadGestureCalls(private val context: Context, private val lock: Any, sharedStream: HeadTrackingStream? = null,
+    private val dispatchCall: (answer: Boolean) -> Boolean = { answer ->
+        runCatching {
+            HyperPodsBroadcasts.send(context, Intent(HyperPodsAction.ACTION_CALL_GESTURE)
+                .putExtra(EXTRA_CALL_GESTURE, if (answer) GESTURE_ANSWER else GESTURE_REJECT)
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
+        }.isSuccess
+    },
     private val onStateChanged: () -> Unit) {
+    companion object {
+        const val EXTRA_CALL_GESTURE = "call_gesture"
+        const val GESTURE_ANSWER = "answer"
+        const val GESTURE_REJECT = "reject"
+    }
+
     private val detector = HeadGestureDetector()
     private var manager: AACPManager? = null
     private val stream = sharedStream ?: HeadTrackingStream { start ->
@@ -51,10 +65,14 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
         }
     }
 
+    private fun appHasAnswerPermission(): Boolean = runCatching {
+        context.packageManager.checkPermission(Manifest.permission.ANSWER_PHONE_CALLS, BuildConfig.APPLICATION_ID) ==
+            PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
     private fun available(): Boolean = context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED &&
-        (context.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED ||
-            context.checkSelfPermission(Manifest.permission.MODIFY_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) &&
-        context.getSystemService(TelephonyManager::class.java) != null && context.getSystemService(TelecomManager::class.java) != null &&
+        appHasAnswerPermission() &&
+        context.getSystemService(TelephonyManager::class.java) != null &&
         context.getSystemService(SubscriptionManager::class.java) != null
 
     private fun ringing(): Boolean = runCatching {
@@ -171,14 +189,8 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
             state("waiting") // Discard late gestures; do not act on an answered call.
             return
         }
-        val result = runCatching {
-            val telecom = context.getSystemService(TelecomManager::class.java) ?: return@runCatching false
-            if (gesture == HeadGestureDetector.Gesture.NOD) {
-                telecom.acceptRingingCall()
-                true // API is void: request sent, not proof the call was answered.
-            } else telecom.endCall()
-        }.getOrDefault(false)
-        state(if (!result) "call_failed" else if (gesture == HeadGestureDetector.Gesture.NOD) "answer_sent" else "reject_sent")
+        val answer = gesture == HeadGestureDetector.Gesture.NOD
+        state(if (!dispatchCall(answer)) "call_failed" else if (answer) "answer_sent" else "reject_sent")
     }
 
     private fun stop() {

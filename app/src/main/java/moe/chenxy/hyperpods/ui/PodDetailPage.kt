@@ -1,7 +1,12 @@
 package moe.chenxy.hyperpods.ui
 
-import android.os.Bundle
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import moe.chenxy.hyperpods.ui.components.*
 import top.yukonga.miuix.kmp.icon.icons.useful.*
@@ -125,6 +130,10 @@ fun PodDetailPage(
 ) {
     val model = podsInfo?.let { getModelByModelNumber(it.modelNumber) }
     val context = LocalContext.current
+    val requestCallPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) onHeadGesturesChange(true)
+        else Toast.makeText(context, R.string.head_gestures_permission_denied, Toast.LENGTH_SHORT).show()
+    }
     val foreground = rememberUiForeground {}
     val connection = diagnostics?.getString("connection")
     val controlsBlocked = diagnostics?.getString("recovery").orEmpty().isNotEmpty()
@@ -389,7 +398,12 @@ fun PodDetailPage(
                                 DashboardToggle(stringResource(R.string.head_gestures_title),
                                     stringResource(R.string.head_gestures_summary) + "\n" +
                                         stringResource(headGestureStatus(diagnostics?.getString("head_gestures"))),
-                                    headGestures, onHeadGesturesChange)
+                                    headGestures, { checked ->
+                                        if (checked && context.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) !=
+                                            PackageManager.PERMISSION_GRANTED) {
+                                            requestCallPermission.launch(Manifest.permission.ANSWER_PHONE_CALLS)
+                                        } else onHeadGesturesChange(checked)
+                                    })
                                 FidelityDivider()
                                 DashboardLink(stringResource(R.string.head_test_title),
                                     stringResource(R.string.head_test_summary)) { detailPage = 4 }
