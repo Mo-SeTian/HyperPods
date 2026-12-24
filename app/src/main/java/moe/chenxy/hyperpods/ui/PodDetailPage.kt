@@ -140,7 +140,7 @@ fun PodDetailPage(
     // Explicit native strength writes do not require an earlier firmware echo.
     // The controller still checks the model, range, socket and recovery state.
     fun ready(key: String) = foreground && isActive && connection != "disconnected" && connection != "failed" && !controlsBlocked && PodsSettings.supports(key, model) && key !in pendingSettings &&
-        (key in settings || (key == Key.MICROPHONE_MODE || key == Key.LISTENING_MODE_BYTE || key == Key.ADAPTIVE_AUDIO_LEVEL) &&
+        (key in settings || key in PodsSettings.writableWithoutReport &&
             diagnostics?.getString("connection") == "connected")
     @Composable
     fun statusText(key: String): String? {
@@ -158,7 +158,8 @@ fun PodDetailPage(
     }
     @Composable
     fun feedback(key: String, summary: Int): String {
-        if (key !in settings) return stringResource(R.string.settings_reading)
+        if (key !in settings) return stringResource(
+            if (PodsSettings.supports(key, model) && ready(key)) R.string.setting_select_to_apply else R.string.settings_reading)
         return stringResource(summary) + (statusText(key)?.let { "\n$it" } ?: "")
     }
     val allowedModes = PodsSettings.allowedNoiseModes(model, settings)
@@ -457,7 +458,7 @@ fun PodDetailPage(
                             Key.HOLD_DURATION to R.string.control_hold_duration,
                             Key.SWIPE_SPEED to R.string.control_swipe_speed).forEach { (key, title) ->
                             if (PodsSettings.supports(key, model)) {
-                                val offset = if (key == Key.SWIPE_SPEED) 1 else 0
+                                val offset = if (key == Key.SWIPE_SPEED) PodsSettings.swipeSpeedOffset(model) else 0
                                 MinimalDropdown(
                                     title = stringResource(title),
                                     items = listOf(stringResource(R.string.control_default),
@@ -533,7 +534,7 @@ fun PodDetailPage(
                         )
                         if (PodsSettings.supports(Key.ALLOW_OFF_OPTION, model)) MinimalToggle(
                             title = stringResource(R.string.allow_off_title),
-                            summary = stringResource(R.string.allow_off_summary),
+                            summary = feedback(Key.ALLOW_OFF_OPTION, R.string.allow_off_summary),
                             checked = settings[Key.ALLOW_OFF_OPTION] == 1,
                             enabled = ready(Key.ALLOW_OFF_OPTION),
                             onCheckedChange = onAllowOffChange,

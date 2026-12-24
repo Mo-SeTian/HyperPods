@@ -21,8 +21,11 @@ class PodsSettingsTest {
             for (value in 0..2) assertTrue(PodsSettings.validValue(key, value, AirPodsPro2USBC(), emptyMap()))
             for (value in listOf(-1, 3, 255)) assertFalse(PodsSettings.knownValue(key, value))
         }
+        for (value in 0..2) assertTrue(PodsSettings.validValue(Key.SWIPE_SPEED, value, AirPodsPro2Lightning(), emptyMap()))
+        assertFalse(PodsSettings.validValue(Key.SWIPE_SPEED, 3, AirPodsPro2Lightning(), emptyMap()))
         for (value in 1..3) assertTrue(PodsSettings.validValue(Key.SWIPE_SPEED, value, AirPods5WCC(), emptyMap()))
-        for (value in listOf(-1, 0, 4, 255)) assertFalse(PodsSettings.knownValue(Key.SWIPE_SPEED, value))
+        for (value in 0..3) assertTrue(PodsSettings.knownValue(Key.SWIPE_SPEED, value))
+        for (value in listOf(-1, 4, 255)) assertFalse(PodsSettings.knownValue(Key.SWIPE_SPEED, value))
         assertFalse(PodsSettings.supports(Key.PRESS_SPEED, AirPods2()))
         assertFalse(PodsSettings.supports(Key.SWIPE_SPEED, AirPodsPro1()))
         assertFalse(PodsSettings.supports(Key.CHIME_VOLUME, null))

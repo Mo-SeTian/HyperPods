@@ -30,9 +30,11 @@ object PodsSettings {
     val optimistic = setOf(Key.PERSONLIZED_VOLUME, Key.CONVERSATION_AWARENESS, Key.SLEEP_DETECTION,
         Key.MICROPHONE_MODE, Key.LISTENING_MODE_BYTE, Key.CHIME_VOLUME,
         Key.ADJUST_VOLUME_BY_SWIPER, Key.SINGLE_POD_ANC, Key.ALLOW_OFF_OPTION, Key.ADAPTIVE_AUDIO_LEVEL)
-    // Older firmware may not report this newer option. It must not block battery,
-    // the settings page or the existing initial-status recovery loop.
-    val optionalReports = setOf(Key.SLEEP_DETECTION)
+    // Some firmware never reports these until changed (or not at all). Keep them
+    // writable from the connected UI without blocking initial status recovery.
+    val optionalReports = setOf(Key.SLEEP_DETECTION, Key.MICROPHONE_MODE, Key.LISTENING_MODE_BYTE, Key.ALLOW_OFF_OPTION)
+    val writableWithoutReport = setOf(Key.MICROPHONE_MODE, Key.LISTENING_MODE_BYTE, Key.ALLOW_OFF_OPTION,
+        Key.ADAPTIVE_AUDIO_LEVEL)
 
     fun keyFor(identifier: Byte): String? = identifiers.entries.find { it.value.value == identifier }?.key
 
@@ -42,10 +44,14 @@ object PodsSettings {
         Key.ADAPTIVE_AUDIO_LEVEL -> value in 0..100
         Key.CHIME_VOLUME -> value in 0..100
         Key.PRESS_SPEED, Key.HOLD_DURATION -> value in 0..2
-        Key.SWIPE_SPEED -> value in 1..3
+        Key.SWIPE_SPEED -> value in 0..3
         Key.LISTENING_MODE_BYTE -> value in 1..15
         else -> key in identifiers && (value == 1 || value == 2)
     }
+
+    // Pro 2 firmware reports and accepts 0/1/2; newer models use 1/2/3.
+    fun swipeSpeedOffset(model: AirPodsBase?): Int =
+        if (model is AirPodsPro2Lightning || model is AirPodsPro2USBC) 0 else 1
 
     fun supports(key: String, model: AirPodsBase?): Boolean {
         model ?: return false
@@ -84,7 +90,7 @@ object PodsSettings {
             Key.ADAPTIVE_AUDIO_LEVEL -> value in 0..100
             Key.CHIME_VOLUME -> value in 0..100
             Key.PRESS_SPEED, Key.HOLD_DURATION -> value in 0..2
-            Key.SWIPE_SPEED -> value in 1..3
+            Key.SWIPE_SPEED -> value in swipeSpeedOffset(model)..(swipeSpeedOffset(model) + 2)
             Key.LISTENING_MODE_BYTE -> {
                 val mask = allowedNoiseModes(model, values).fold(0) { acc, mode -> acc or (1 shl (mode - 1)) }
                 value in 1..15 && value and mask == value && Integer.bitCount(value) >= 2

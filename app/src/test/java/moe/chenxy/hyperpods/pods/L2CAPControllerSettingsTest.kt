@@ -658,7 +658,7 @@ class L2CAPControllerSettingsTest {
     @Test fun timingRequestsUseTheirOwnWireRangesAndStillWaitForTheHeadset() {
         for (key in listOf(Key.PRESS_SPEED, Key.HOLD_DURATION, Key.SWIPE_SPEED)) {
             val id = PodsSettings.identifiers.getValue(key)
-            val first = if (key == Key.SWIPE_SPEED) 1.toByte() else 0.toByte()
+            val first = 0.toByte()
             val previous = (first + 1).toByte()
             receive(id.value, previous)
             request(key, first.toInt())
@@ -721,13 +721,21 @@ class L2CAPControllerSettingsTest {
         assertTrue(pending().isEmpty())
     }
 
-    @Test fun swipeIntervalRejectsZeroAndAcceptsTheLongestFirmwareValueThree() {
+    @Test fun swipeIntervalUsesModelWireRangeAndAcceptsPro2DefaultZero() {
+        receive(0x23, 0)
+        assertEquals(0, manager.reportedControlValue(AACPManager.Companion.ControlCommandIdentifiers.VOLUME_SWIPE_INTERVAL))
         request(Key.SWIPE_SPEED, 0)
+        assertArrayEquals(byteArrayOf(4, 0, 4, 0, 9, 0, 0x23, 0, 0, 0, 0), output.toByteArray())
+        assertTrue(pending().containsKey(Key.SWIPE_SPEED))
+        receive(0x23, 0)
+        assertTrue(pending().isEmpty())
+        output.reset()
+        request(Key.SWIPE_SPEED, 3)
         assertEquals(0, output.size())
         assertEquals("invalid", field("lastSettingStatus").get(controller))
+        controller.currentPodsInfo = controller.currentPodsInfo!!.copy(modelNumber = "A3439")
         request(Key.SWIPE_SPEED, 3)
         assertArrayEquals(byteArrayOf(4, 0, 4, 0, 9, 0, 0x23, 3, 0, 0, 0), output.toByteArray())
-        assertTrue(pending().containsKey(Key.SWIPE_SPEED))
         receive(0x23, 3)
         assertTrue(pending().isEmpty())
         assertEquals("confirmed", field("lastSettingStatus").get(controller))
