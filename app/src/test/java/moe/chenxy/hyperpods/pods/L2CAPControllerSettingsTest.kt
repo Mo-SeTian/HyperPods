@@ -28,6 +28,7 @@ import moe.chenxy.hyperpods.utils.AACPManager
 import moe.chenxy.hyperpods.utils.CustomEq
 import moe.chenxy.hyperpods.utils.AirPods5
 import moe.chenxy.hyperpods.utils.AppPreferences
+import moe.chenxy.hyperpods.utils.ConversationVolume
 import moe.chenxy.hyperpods.utils.PodsSettings
 import moe.chenxy.hyperpods.utils.SinglePodAnc
 import moe.chenxy.hyperpods.utils.MediaControl
@@ -657,7 +658,7 @@ class L2CAPControllerSettingsTest {
     @Test fun timingRequestsUseTheirOwnWireRangesAndStillWaitForTheHeadset() {
         for (key in listOf(Key.PRESS_SPEED, Key.HOLD_DURATION, Key.SWIPE_SPEED)) {
             val id = PodsSettings.identifiers.getValue(key)
-            val first = if (key == Key.SWIPE_SPEED) 1.toByte() else 0.toByte()
+            val first = 0.toByte()
             val previous = (first + 1).toByte()
             receive(id.value, previous)
             request(key, first.toInt())
@@ -720,13 +721,21 @@ class L2CAPControllerSettingsTest {
         assertTrue(pending().isEmpty())
     }
 
-    @Test fun swipeIntervalRejectsZeroAndAcceptsTheLongestFirmwareValueThree() {
+    @Test fun swipeIntervalUsesModelWireRangeAndAcceptsPro2DefaultZero() {
+        receive(0x23, 0)
+        assertEquals(0, manager.reportedControlValue(AACPManager.Companion.ControlCommandIdentifiers.VOLUME_SWIPE_INTERVAL))
         request(Key.SWIPE_SPEED, 0)
+        assertArrayEquals(byteArrayOf(4, 0, 4, 0, 9, 0, 0x23, 0, 0, 0, 0), output.toByteArray())
+        assertTrue(pending().containsKey(Key.SWIPE_SPEED))
+        receive(0x23, 0)
+        assertTrue(pending().isEmpty())
+        output.reset()
+        request(Key.SWIPE_SPEED, 3)
         assertEquals(0, output.size())
         assertEquals("invalid", field("lastSettingStatus").get(controller))
+        controller.currentPodsInfo = controller.currentPodsInfo!!.copy(modelNumber = "A3439")
         request(Key.SWIPE_SPEED, 3)
         assertArrayEquals(byteArrayOf(4, 0, 4, 0, 9, 0, 0x23, 3, 0, 0, 0), output.toByteArray())
-        assertTrue(pending().containsKey(Key.SWIPE_SPEED))
         receive(0x23, 3)
         assertTrue(pending().isEmpty())
         assertEquals("confirmed", field("lastSettingStatus").get(controller))
@@ -1395,6 +1404,26 @@ class L2CAPControllerSettingsTest {
         assertEquals("", field("lastStatusFailure").get(controller))
     }
 
+    @Test fun missingBatteryOfOutOfEarPeerDoesNotBlockSingleEarInitialization() {
+        field("mContext").set(controller, null)
+        field("socket").set(controller, socket)
+        manager.receivePacket(byteArrayOf(4, 0, 4, 0, 4, 0, 1, 4, 1, 80, 2, 0))
+        manager.receivePacket(byteArrayOf(4, 0, 4, 0, 6, 0, 0, 1))
+        receiveRemainingSettings()
+        manager.receivePacket(byteArrayOf(4, 0, 4, 0, 0x2b, 0))
+        assertTrue("A resting second bud may stay asleep and report no battery", initialReady())
+        assertTrue(statusSyncComplete())
+        finishInitialStatus()
+        verify(socket, never()).close()
+        assertEquals("", field("lastStatusFailure").get(controller))
+    }
+
+    @Test fun caseOnlyBatteryReportCountsAsValidBatteryState() {
+        manager.receivePacket(byteArrayOf(4, 0, 4, 0, 4, 0, 1, 8, 1, 75, 2, 0))
+        assertTrue(field("batteryStateValid").getBoolean(controller))
+        assertEquals(75, controller.currentBatteryParams.case!!.battery)
+    }
+
     @Test fun obsoleteTimeoutCannotCloseANewerSession() {
         field("socket").set(controller, socket)
         finishInitialStatus(field("sessionId").getLong(controller) - 1)
@@ -1594,6 +1623,13 @@ class L2CAPControllerSettingsTest {
     private fun conversationStatus(status: Int) = manager.receivePacket(
         byteArrayOf(4, 0, 4, 0, 0x4b, 0, 2, 0, 0, status.toByte()))
 
+    /** Advance the volume fade deterministically while a test holds the controller lock. */
+    private fun drainConversationFade() {
+        val volume = field("conversationVolume").get(controller) as ConversationVolume
+        var guard = 0
+        while (volume.step() && guard++ < 20) Unit
+    }
+
     @Test fun conversationPauseSurvivesControlResetAndWaitsForFreshWearBeforeResuming() {
         val player = conversationPlayer()
         field("audioConnectionState").setInt(controller, BluetoothProfile.STATE_CONNECTED)
@@ -1643,15 +1679,16 @@ class L2CAPControllerSettingsTest {
         val player = conversationPlayer()
         conversationStatus(1)
         conversationStatus(2)
-        conversationStatus(3)
         assertEquals(10, player.volume)
         verify(player.controls, times(1)).pause()
+        conversationStatus(3)
+        verify(player.controls, times(1)).play()
         assertEquals(0, output.size())
         verify(socket, never()).connect()
     }
 
     @Test fun allConversationEndReportsResumeOnlyOnceAndWorkWithoutPhoneDucking() = synchronized(controller) {
-        for (end in 6..9) {
+        for (end in listOf(3, 6, 7, 8, 9)) {
             val player = conversationPlayer(duck = false)
             conversationStatus(1)
             conversationStatus(end)
@@ -1697,6 +1734,7 @@ class L2CAPControllerSettingsTest {
         for (duck in listOf(false, true)) {
             val player = conversationPlayer(pause = false, duck = duck)
             conversationStatus(1)
+            drainConversationFade()
             assertEquals(if (duck) 2 else 10, player.volume)
             conversationStatus(6)
             type.getDeclaredMethod("resetConversationVolume").apply { isAccessible = true }.invoke(controller)
@@ -1842,6 +1880,7 @@ class L2CAPControllerSettingsTest {
     @Test fun switchingPauseModeDuringSpeechRestoresTheRetainedVolumeChoice() = synchronized(controller) {
         val player = conversationPlayer(pause = false)
         conversationStatus(1)
+        drainConversationFade()
         assertEquals(2, player.volume)
         val update = type.getDeclaredMethod("updateConversationPauseMedia", Boolean::class.javaPrimitiveType)
             .apply { isAccessible = true }
@@ -1879,6 +1918,7 @@ class L2CAPControllerSettingsTest {
             assertEquals(10, volume)
             `when`(routing.selectedRoutes).thenReturn(headset)
             manager.receivePacket(speech)
+            drainConversationFade()
             assertEquals(2, volume)
             `when`(routing.selectedRoutes).thenReturn(listOf(other))
             volume = 2 // A different output can have exactly the same volume as the ducked headset.
@@ -1889,6 +1929,7 @@ class L2CAPControllerSettingsTest {
             volume = 10
         }
         manager.receivePacket(speech)
+        drainConversationFade()
         assertEquals(2, volume)
         manager.receivePacket(end)
         type.getDeclaredMethod("resetConversationVolume").apply { isAccessible = true }.invoke(controller)
@@ -1908,6 +1949,7 @@ class L2CAPControllerSettingsTest {
         receive(0x28, 1)
         val speech = byteArrayOf(4, 0, 4, 0, 0x4b, 0, 2, 0, 0, 1)
         manager.receivePacket(speech)
+        drainConversationFade()
         assertEquals(2, volume)
         val policy = mock(Intent::class.java)
         `when`(policy.action).thenReturn(HyperPodsAction.ACTION_PODS_SETTINGS_CHANGED)
@@ -1916,7 +1958,6 @@ class L2CAPControllerSettingsTest {
         `when`(policy.getBooleanExtra("enabled", true)).thenReturn(false)
         controller.handleUIEvent(policy)
         assertEquals(10, volume)
-        assertNull(field("conversationTimeout").get(controller))
         assertNull(field("conversationRestoreJob").get(controller))
         manager.receivePacket(speech)
         assertEquals(10, volume)
@@ -1926,7 +1967,7 @@ class L2CAPControllerSettingsTest {
     }
 
     @Test fun fadeStopsOnRouteChangeEvenBeforeARouterCallbackArrives() {
-        val volume = AtomicInteger(10)
+        val volume = AtomicInteger(100)
         val fade = synchronized(controller) {
             val context = mock(Context::class.java)
             val audio = mock(AudioManager::class.java)
@@ -1939,21 +1980,24 @@ class L2CAPControllerSettingsTest {
             receive(0x28, 1)
             val speech = byteArrayOf(4, 0, 4, 0, 0x4b, 0, 2, 0, 0, 1)
             manager.receivePacket(speech)
+            drainConversationFade()
+            assertEquals(20, volume.get())
             manager.receivePacket(speech.copyOf().apply { this[9] = 6 })
+            assertEquals(30, volume.get())
             val job = field("conversationRestoreJob").get(controller) as Job
             `when`(routing.selectedRoutes).thenReturn(emptyList())
             job
         }
         runBlocking { withTimeout(2000) { fade.join() } }
-        assertEquals(2, volume.get())
+        assertEquals(30, volume.get())
         assertNull(field("conversationRouteId").get(controller))
     }
 
-    @Test fun duplicateEndEventsReuseTheFadeAndNewSpeechCancelsIt() = synchronized(controller) {
+    @Test fun duplicateEndEventsReuseTheFadeAndNewSpeechReversesIt() = synchronized(controller) {
         selectedHeadset()
         val context = mock(Context::class.java)
         val audio = mock(AudioManager::class.java)
-        var volume = 10
+        var volume = 100
         `when`(context.getSystemService(AudioManager::class.java)).thenReturn(audio)
         `when`(audio.isMusicActive).thenReturn(true)
         `when`(audio.getStreamVolume(AudioManager.STREAM_MUSIC)).thenAnswer { volume }
@@ -1963,20 +2007,23 @@ class L2CAPControllerSettingsTest {
         val speech = byteArrayOf(4, 0, 4, 0, 0x4b, 0, 2, 0, 0, 1)
         val end = speech.copyOf().apply { this[9] = 6 }
         manager.receivePacket(speech)
+        drainConversationFade()
+        assertEquals(20, volume)
         manager.receivePacket(end)
+        assertEquals(30, volume)
         val fade = field("conversationRestoreJob").get(controller) as Job
         assertTrue(fade.isActive)
         manager.receivePacket(end)
         assertSame(fade, field("conversationRestoreJob").get(controller))
+        assertEquals(30, volume)
         manager.receivePacket(speech)
-        assertTrue(fade.isCancelled)
-        assertNull(field("conversationRestoreJob").get(controller))
-        assertEquals(2, volume)
+        drainConversationFade()
+        assertEquals(20, volume)
         manager.receivePacket(end)
-        val nextFade = field("conversationRestoreJob").get(controller) as Job
+        assertEquals(30, volume)
         request(Key.CONVERSATION_AWARENESS, 2)
-        assertTrue(nextFade.isCancelled)
-        assertEquals(10, volume)
+        assertTrue(fade.isCancelled)
+        assertEquals(100, volume)
     }
 
     @Test fun writeFailureDoesNotQueueOrChangeConfirmedValue() {

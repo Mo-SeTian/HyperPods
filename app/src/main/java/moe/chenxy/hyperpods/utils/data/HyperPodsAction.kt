@@ -39,5 +39,6 @@ object HyperPodsAction {
     const val ACTION_PODS_STATUS_RETRY = PREFIX + "status_retry"
     const val ACTION_HEAD_TRACKING_COMMAND = PREFIX + "head_tracking_command"
     const val ACTION_HEAD_TRACKING_SAMPLE = PREFIX + "head_tracking_sample"
+    const val ACTION_CALL_GESTURE = PREFIX + "call_gesture"
     const val ACTION_PODS_STATUS_CHANGED = PREFIX + "pods_status_changed"
 }

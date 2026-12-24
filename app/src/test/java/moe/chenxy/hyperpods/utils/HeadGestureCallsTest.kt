@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.SystemClock
-import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import android.telephony.SubscriptionManager
 import android.telephony.SubscriptionInfo
@@ -30,8 +29,8 @@ import org.mockito.Mockito.*
 @Suppress("DEPRECATION")
 class HeadGestureCallsTest {
     private val context = mock(Context::class.java)
+    private val packageManager = mock(PackageManager::class.java)
     private val phone = mock(TelephonyManager::class.java)
-    private val telecom = mock(TelecomManager::class.java)
     private val subscriptions = mock(SubscriptionManager::class.java)
     private val firstSim = mock(TelephonyManager::class.java)
     private val secondSim = mock(TelephonyManager::class.java)
@@ -39,13 +38,16 @@ class HeadGestureCallsTest {
     private val output = ByteArrayOutputStream()
     private val manager = AACPManager(socket)
     private val lock = Any()
+    private val callsMade = mutableListOf<Boolean>()
     private lateinit var calls: HeadGestureCalls
     private lateinit var clock: MockedStatic<SystemClock>
     private var at = 0L
 
     @Before fun setUp() {
+        `when`(context.packageManager).thenReturn(packageManager)
+        `when`(packageManager.checkPermission(eq(Manifest.permission.ANSWER_PHONE_CALLS), anyString()))
+            .thenReturn(PackageManager.PERMISSION_GRANTED)
         `when`(context.getSystemService(TelephonyManager::class.java)).thenReturn(phone)
-        `when`(context.getSystemService(TelecomManager::class.java)).thenReturn(telecom)
         `when`(context.getSystemService(SubscriptionManager::class.java)).thenReturn(subscriptions)
         val first = mock(SubscriptionInfo::class.java)
         val second = mock(SubscriptionInfo::class.java)
@@ -57,12 +59,11 @@ class HeadGestureCallsTest {
         `when`(firstSim.callStateForSubscription).thenReturn(TelephonyManager.CALL_STATE_RINGING)
         `when`(context.checkSelfPermission(anyString())).thenReturn(PackageManager.PERMISSION_GRANTED)
         `when`(phone.callState).thenReturn(TelephonyManager.CALL_STATE_RINGING)
-        `when`(telecom.endCall()).thenReturn(true)
         `when`(socket.isConnected).thenReturn(true)
         `when`(socket.outputStream).thenReturn(output)
         clock = mockStatic(SystemClock::class.java)
         clock.`when`<Long> { SystemClock.elapsedRealtime() }.thenAnswer { at }
-        calls = HeadGestureCalls(context, lock) {}
+        calls = HeadGestureCalls(context, lock, dispatchCall = { callsMade.add(it); true }) {}
     }
 
     @After fun tearDown() { synchronized(lock) { calls.close() }; clock.close() }
@@ -97,13 +98,12 @@ class HeadGestureCallsTest {
         update()
         assertArrayEquals(manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket()), output.toByteArray())
         motion()
-        verify(telecom, times(1)).acceptRingingCall()
-        verify(telecom, never()).endCall()
+        assertEquals(listOf(true), callsMade)
         assertEquals("answer_sent", calls.state)
         phoneChanged()
         motion()
         update()
-        verify(telecom, times(1)).acceptRingingCall()
+        assertEquals(listOf(true), callsMade)
         assertArrayEquals(manager.createDataPacket(manager.createAlternateStartHeadTrackingPacket()) +
             manager.createDataPacket(manager.createAlternateStopHeadTrackingPacket()), output.toByteArray())
     }
@@ -111,8 +111,7 @@ class HeadGestureCallsTest {
     @Test fun shakeRejectsRingingCallButDoesNotAnswer() {
         update()
         motion(horizontal = true)
-        verify(telecom).endCall()
-        verify(telecom, never()).acceptRingingCall()
+        assertEquals(listOf(false), callsMade)
         assertEquals("reject_sent", calls.state)
     }
 
@@ -120,7 +119,7 @@ class HeadGestureCallsTest {
         update()
         `when`(phone.callState).thenReturn(TelephonyManager.CALL_STATE_OFFHOOK)
         motion(horizontal = true)
-        verifyNoInteractions(telecom)
+        assertTrue(callsMade.isEmpty())
         assertEquals("waiting", calls.state)
     }
 
@@ -130,11 +129,11 @@ class HeadGestureCallsTest {
         phoneChanged()
         assertEquals("waiting", calls.state)
         motion()
-        verifyNoInteractions(telecom)
+        assertTrue(callsMade.isEmpty())
         `when`(phone.callState).thenReturn(TelephonyManager.CALL_STATE_RINGING)
         phoneChanged()
         motion()
-        verify(telecom).acceptRingingCall()
+        assertEquals(listOf(true), callsMade)
     }
 
     @Test fun disabledUnsupportedOrDisconnectedDoesNotRegisterOrSendCommands() {
@@ -153,14 +152,14 @@ class HeadGestureCallsTest {
         assertEquals("not_worn", calls.state)
         assertEquals(0, output.size())
         motion()
-        verifyNoInteractions(telecom)
+        assertTrue(callsMade.isEmpty())
         update(worn = true)
         assertEquals("starting", calls.state)
         update(worn = false)
         val bytes = output.size()
         motion()
         assertEquals(bytes, output.size())
-        verifyNoInteractions(telecom)
+        assertTrue(callsMade.isEmpty())
     }
 
     @Test fun missingPermissionsDegradesWithoutStartingTrackingOrThrowing() {
@@ -170,19 +169,21 @@ class HeadGestureCallsTest {
         assertEquals(0, output.size())
     }
 
-    @Test fun neitherAnswerNorModifyPermissionIsNotEnoughToControlCalls() {
-        `when`(context.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS)).thenReturn(PackageManager.PERMISSION_DENIED)
-        `when`(context.checkSelfPermission(Manifest.permission.MODIFY_PHONE_STATE)).thenReturn(PackageManager.PERMISSION_DENIED)
+    @Test fun appAnswerPermissionIsRequiredEvenWhenBluetoothHasModifyPhoneState() {
+        `when`(packageManager.checkPermission(Manifest.permission.ANSWER_PHONE_CALLS, "io.github.mo_setian.hyperpods"))
+            .thenReturn(PackageManager.PERMISSION_DENIED)
         update()
         assertEquals("unavailable", calls.state)
         assertEquals(0, output.size())
+        assertTrue(callsMade.isEmpty())
     }
 
-    @Test fun existingBluetoothPrivilegedPermissionCanReplaceAnswerPhoneCalls() {
-        `when`(context.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS)).thenReturn(PackageManager.PERMISSION_DENIED)
+    @Test fun bluetoothModifyPhoneStateAloneIsNotNeededForCallControl() {
+        `when`(context.checkSelfPermission(Manifest.permission.MODIFY_PHONE_STATE)).thenReturn(PackageManager.PERMISSION_DENIED)
         update()
         motion()
-        verify(telecom).acceptRingingCall()
+        assertEquals(listOf(true), callsMade)
+        assertEquals("answer_sent", calls.state)
     }
 
     @Test fun disablingOrClosingUnregistersAndIgnoresStaleCallbacks() {
@@ -196,7 +197,7 @@ class HeadGestureCallsTest {
         stale.onReceive(context, intent)
         motion()
         assertEquals(bytes, output.size())
-        verifyNoInteractions(telecom)
+        assertTrue(callsMade.isEmpty())
     }
 
     @Test fun rejectedWritesAndPlatformCallFailuresDoNotCrashBluetooth() {
@@ -206,7 +207,10 @@ class HeadGestureCallsTest {
         `when`(socket.isConnected).thenReturn(true)
         update(enabled = false)
         update()
-        doThrow(SecurityException()).`when`(telecom).acceptRingingCall()
+        motion()
+        assertEquals("answer_sent", calls.state)
+        calls = HeadGestureCalls(context, lock, dispatchCall = { false }) {}
+        update()
         motion()
         assertEquals("call_failed", calls.state)
     }
@@ -219,7 +223,7 @@ class HeadGestureCallsTest {
             assertEquals("waiting", calls.state)
         }
         assertEquals(0, output.size())
-        verifyNoInteractions(telecom)
+        assertTrue(callsMade.isEmpty())
     }
 
     @Test fun incomingCallOnSecondSimIsRecognized() {
@@ -227,7 +231,7 @@ class HeadGestureCallsTest {
         `when`(secondSim.callStateForSubscription).thenReturn(TelephonyManager.CALL_STATE_RINGING)
         update()
         motion()
-        verify(telecom).acceptRingingCall()
+        assertEquals(listOf(true), callsMade)
     }
 
     @Test fun voipRingingWithoutACellularIncomingCallNeverStartsTracking() {
@@ -237,12 +241,22 @@ class HeadGestureCallsTest {
         motion(horizontal = true)
         assertEquals("waiting", calls.state)
         assertEquals(0, output.size())
-        verifyNoInteractions(telecom)
+        assertTrue(callsMade.isEmpty())
+    }
+
+    @Test fun aggregateRingingStillWorksWhenSubscriptionListIsUnavailable() {
+        `when`(subscriptions.activeSubscriptionInfoList).thenReturn(null)
+        update()
+        motion()
+        assertEquals(listOf(true), callsMade)
+        assertEquals("answer_sent", calls.state)
     }
 
     @Test fun missingPoseDataStopsTrackingAndDoesNotKeepRetryingTheSameCall() {
         val expired = CountDownLatch(1)
-        calls = HeadGestureCalls(context, lock) { if (calls.state == "no_data") expired.countDown() }
+        calls = HeadGestureCalls(context, lock, dispatchCall = { callsMade.add(it); true }) {
+            if (calls.state == "no_data") expired.countDown()
+        }
         update()
         assertTrue("Missing-data window must expire", expired.await(10, TimeUnit.SECONDS))
         synchronized(lock) {
@@ -251,7 +265,7 @@ class HeadGestureCallsTest {
                 manager.createDataPacket(manager.createAlternateStopHeadTrackingPacket()), output.toByteArray())
             update()
             motion()
-            verifyNoInteractions(telecom)
+            assertTrue(callsMade.isEmpty())
         }
     }
 
@@ -272,20 +286,20 @@ class HeadGestureCallsTest {
             calls.onPacket(packet)
         }
         assertTrue(reports.last().nods > 0)
-        verifyNoInteractions(telecom)
+        assertTrue(callsMade.isEmpty())
         preview.stop("stopped")
     }
 
     @Test fun incomingCallTakesOverPreviewWithoutBeingStoppedByItsCleanup() {
         val stream = HeadTrackingStream { start -> manager.sendDataPacket(if (start)
             manager.createAlternateStartHeadTrackingPacket() else manager.createAlternateStopHeadTrackingPacket()) }
-        calls = HeadGestureCalls(context, lock, stream) {}
+        calls = HeadGestureCalls(context, lock, stream, dispatchCall = { callsMade.add(it); true }) {}
         val preview = HeadTrackingPreview(stream) {}
         preview.start("test", 0, true, true, true, false)
         update()
         assertFalse(preview.active)
         preview.command("test", "stop", 100)
         motion()
-        verify(telecom).acceptRingingCall()
+        assertEquals(listOf(true), callsMade)
     }
 }

@@ -3,7 +3,8 @@
     <string name="head_gestures_summary">While wearing your AirPods, nod to answer an incoming phone call or shake your head to decline. Only active while ringing; does not control Siri or other apps’ calls.</string>
     <string name="head_gestures_disabled">Off</string>
     <string name="head_gestures_unsupported">This model does not support head gestures</string>
-    <string name="head_gestures_unavailable">Unavailable: the Bluetooth process lacks call-control access</string>
+    <string name="head_gestures_unavailable">Unavailable: grant HyperPods call permission and check phone services</string>
+    <string name="head_gestures_permission_denied">Call permission is required for head gestures</string>
     <string name="head_gestures_waiting">Waiting for an incoming phone call</string>
     <string name="head_gestures_not_worn">Put on an earbud to use head gestures</string>
     <string name="head_gestures_tracking">Listening for a nod or head shake</string>

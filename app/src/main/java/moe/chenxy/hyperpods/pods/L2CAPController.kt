@@ -61,6 +61,7 @@ import moe.chenxy.hyperpods.utils.data.EarDetectionParams
 import moe.chenxy.hyperpods.utils.data.HyperPodsAction
 import moe.chenxy.hyperpods.utils.data.HyperPodsPrefsKey
 import moe.chenxy.hyperpods.utils.data.PodBatteryParams
+import java.lang.reflect.Constructor
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
@@ -143,7 +144,6 @@ object L2CAPController {
     private var manualStatusProbe: Job? = null
     private var pendingRename: String? = null
     private var renameTimeout: Job? = null
-    private var conversationTimeout: Job? = null
     private var conversationRestoreJob: Job? = null
     private var headphoneRouteId: String? = null
     private var conversationRouteId: String? = null
@@ -162,13 +162,53 @@ object L2CAPController {
     private var lowBatterySettings = LowBatterySettings()
     private var headGestures = false
     private var headGestureCalls: HeadGestureCalls? = null
+    private var headTrackingStandard = false
+    private var headTrackingGotData = false
+    private var headTrackingPackets = 0
+    private var headTrackingFallbackJob: Job? = null
     private val headTrackingStream = HeadTrackingStream { start ->
         val manager = aacpManager
-        val sent = manager?.sendDataPacket(if (start) manager.createAlternateStartHeadTrackingPacket()
-            else manager.createAlternateStopHeadTrackingPacket()) == true
+        if (start) {
+            headTrackingStandard = false
+            headTrackingGotData = false
+        }
+        val sent = if (manager == null) false else if (start) {
+            if (!manager.owns && manager.getControlCommandStatus(
+                    AACPManager.Companion.ControlCommandIdentifiers.OWNS_CONNECTION) != null) {
+                Log.i(TAG, "Requesting AACP ownership for head tracking")
+                manager.sendControlCommand(
+                    AACPManager.Companion.ControlCommandIdentifiers.OWNS_CONNECTION.value, 1)
+            }
+            manager.sendDataPacket(manager.createAlternateStartHeadTrackingPacket())
+        } else {
+            val standard = headTrackingStandard
+            headTrackingStandard = false
+            manager.sendDataPacket(if (standard) manager.createStopHeadTrackingPacket()
+            else manager.createAlternateStopHeadTrackingPacket())
+        }
         if (!sent) Log.w(TAG, "Head-tracking stream command was not sent")
         if (!sent && !start) recoverHeadTrackingStop()
+        if (start && sent && manager != null) scheduleHeadTrackingFallback(manager)
+        if (!start) {
+            headTrackingFallbackJob?.cancel()
+            headTrackingFallbackJob = null
+        }
         sent
+    }
+
+    private fun scheduleHeadTrackingFallback(manager: AACPManager) {
+        headTrackingFallbackJob?.cancel()
+        headTrackingFallbackJob = CoroutineScope(Dispatchers.Default).launch {
+            delay(1600)
+            synchronized(this@L2CAPController) {
+                ensureActive()
+                if (aacpManager === manager && headTrackingStream.active && !headTrackingGotData) {
+                    Log.i(TAG, "No head-tracking data after alternate start; trying standard start packet")
+                    headTrackingStandard = true
+                    manager.sendDataPacket(manager.createStartHeadTrackingPacket())
+                }
+            }
+        }
     }
     private var headStopRetryJob: Job? = null
     private var headPreviewWatchdog: Job? = null
@@ -227,6 +267,11 @@ object L2CAPController {
         headPreview.tick(SystemClock.elapsedRealtime())
         headStopRetryJob?.cancel()
         headStopRetryJob = null
+        headTrackingFallbackJob?.cancel()
+        headTrackingFallbackJob = null
+        headTrackingStandard = false
+        headTrackingGotData = false
+        headTrackingPackets = 0
         headPreviewWatchdog?.cancel()
         headPreviewWatchdog = null
     }
@@ -559,6 +604,15 @@ object L2CAPController {
         putString("setting_key", lastSettingKey)
         putString("setting_status", lastSettingStatus)
         putString("head_gestures", headGestureCalls?.state ?: if (headGestures) "disconnected" else "disabled")
+        putString("firmware", currentPodsInfo?.version3.orEmpty())
+        putInt("owns_connection", when {
+            aacpManager == null -> -1
+            aacpManager?.getControlCommandStatus(
+                AACPManager.Companion.ControlCommandIdentifiers.OWNS_CONNECTION) == null -> -1
+            aacpManager?.owns == true -> 1
+            else -> 0
+        })
+        putInt("head_packets", headTrackingPackets)
     }
 
     private fun sendDiagnostics(force: Boolean = false) {
@@ -993,11 +1047,13 @@ object L2CAPController {
                 }"
             )
         }
+        Log.d(TAG, "battery left=${left.battery}/${left.rawStatus} right=${right.battery}/${right.rawStatus} case=${case.battery}/${case.rawStatus}")
 
         val shouldShowToast = !mShowedConnectedToast || (lastCaseConnected != case.isConnected && !lastCaseConnected)
         val batteryParams = batteryWithWear(BatteryParams(left, right, case))
         currentBatteryParams = batteryParams
-        batteryStateValid = left.isConnected || right.isConnected
+        // Both buds can stay in a closed case with only a case record.
+        batteryStateValid = left.isConnected || right.isConnected || case.isConnected
 
         // allow show toast again when case status from disconnected to active, it means pods put in the case again
         // The transient animation must never block the persistent settings entry
@@ -1101,7 +1157,7 @@ object L2CAPController {
         conversationPauseMedia = enabled
         if (enabled && conversationAwarenessActive &&
             confirmedSettings()[HyperPodsPrefsKey.CONVERSATION_AWARENESS] == 1)
-            handleConversationMedia(1, wasActive = false)
+            handleConversationMedia(active = true, wasActive = false)
     }
 
     @Synchronized
@@ -1184,35 +1240,32 @@ object L2CAPController {
         override fun onConversationAwarenessReceived(conversationAwareness: ByteArray) {
             AirPodsNotifications.ConversationalAwarenessNotification.setData(conversationAwareness)
             val status = AirPodsNotifications.ConversationalAwarenessNotification.status.toInt()
+            val speaking = status == 1 || status == 2
+            val finished = status == 3 || status in 6..9
             val wasActive = conversationAwarenessActive
-            if (status in 1..3 || status in 6..9) {
-                conversationAwarenessActive = status in 1..3
-                if (conversationAwarenessActive) cancelSinglePodAncRestore()
+            if (speaking || finished) {
+                conversationAwarenessActive = speaking
+                if (speaking) cancelSinglePodAncRestore()
             }
-            if (conversationRecoveryWear != null && (status in 1..3 || status in 6..9))
-                conversationEndDuringRecovery = status in 6..9
+            if (conversationRecoveryWear != null && (speaking || finished))
+                conversationEndDuringRecovery = finished
             if (confirmedSettings()[HyperPodsPrefsKey.CONVERSATION_AWARENESS] != 1) return
-            if (status !in 1..3 && status !in 6..9) return
+            if (!speaking && !finished) return
             if (conversationPauseMedia) {
-                handleConversationMedia(status, wasActive)
+                handleConversationMedia(active = speaking, wasActive = wasActive)
                 return
             }
             if (!conversationPhoneVolume) return
             if (conversationRouteId != null && !conversationRouteIsSelected()) resetConversationVolume()
-            if (status in 1..3) {
+            if (speaking) {
                 // AACP reports can arrive while music is routed to the phone or
-                // another headset. Bind both ducking and restoration to our route.
-                conversationRouteId = selectedHeadphoneRouteId() ?: return
-                conversationRestoreJob?.cancel()
-                conversationRestoreJob = null
-            } else if (conversationRouteId == null) return
-            runCatching { conversationVolume.onStatus(status, smoothRestore = true) }
-                .onFailure { Log.w(TAG, "Unable to adjust conversation volume") }
-            if (status in 1..3) {
-                scheduleConversationTimeout()
+                // another headset. Bind both lowering and restoration to our route.
+                if (conversationRouteId == null) conversationRouteId = selectedHeadphoneRouteId() ?: return
+                if (conversationVolume.duck()) startConversationFade()
+                else if (!conversationVolume.hasOwnership) conversationRouteId = null
             } else {
-                conversationTimeout?.cancel()
-                smoothlyRestoreConversationVolume()
+                if (conversationVolume.restore(smooth = true)) startConversationFade()
+                else if (!conversationVolume.hasOwnership) conversationRouteId = null
             }
         }
 
@@ -1260,6 +1313,7 @@ object L2CAPController {
         override fun onDeviceInformationReceived(deviceInformation: AACPManager.Companion.AirPodsInformation) {
             val previousModelNumber = currentPodsInfo?.modelNumber
             currentPodsInfo = deviceInformation
+            Log.i(TAG, "Device information: model=${deviceInformation.modelNumber} firmware=${deviceInformation.version3}")
             val model = AirPodsModels.getModelByModelNumber(deviceInformation.modelNumber)
             if (Capability.STEM_CONFIG in model?.capabilities.orEmpty()) aacpManager?.restoreNativeStemControls()
             updateHeadGestures()
@@ -1285,6 +1339,10 @@ object L2CAPController {
         }
 
         override fun onHeadTrackingReceived(headTracking: ByteArray) {
+            headTrackingGotData = true
+            headTrackingPackets++
+            headTrackingFallbackJob?.cancel()
+            headTrackingFallbackJob = null
             headGestureCalls?.onPacket(headTracking)
             headPreview.onPacket(headTracking, SystemClock.elapsedRealtime())
         }
@@ -1369,11 +1427,22 @@ object L2CAPController {
         val uuid = ParcelUuid.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a")
 
         fun getBtSocket(): BluetoothSocket {
-            // Android 17 removed the six-argument convenience constructor on this
-            // build and added BluetoothAdapter before BluetoothDevice. Find its
-            // extended equivalent while keeping TYPE_L2CAP (3):
-            // BluetoothDevice.createL2capChannel() now creates TYPE_LE (4).
-            val prefix = arrayOf(
+            // Android 15/16 (HyperOS 3) uses the device-first constructor:
+            //   BluetoothSocket(BluetoothDevice, type, auth, encrypt, psm, uuid, ...)
+            // Android 17 removed it and added BluetoothAdapter before BluetoothDevice.
+            // Older releases used the type-first variant:
+            //   BluetoothSocket(type, auth, encrypt, BluetoothDevice, psm, uuid, ...)
+            // Pick the shortest constructor matching any known layout, keeping TYPE_L2CAP (3):
+            // BluetoothDevice.createL2capChannel() creates TYPE_LE (4).
+            val deviceFirst = arrayOf<Class<*>?>(
+                BluetoothDevice::class.java,
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                ParcelUuid::class.java,
+            )
+            val adapterFirst = arrayOf<Class<*>?>(
                 BluetoothAdapter::class.java,
                 BluetoothDevice::class.java,
                 Int::class.javaPrimitiveType,
@@ -1382,35 +1451,47 @@ object L2CAPController {
                 Int::class.javaPrimitiveType,
                 ParcelUuid::class.java,
             )
-            val constructor = BluetoothSocket::class.java.declaredConstructors
-                .filter { it.parameterTypes.size >= prefix.size }
-                .filter { candidate ->
-                    prefix.indices.all { candidate.parameterTypes[it] == prefix[it] }
-                }
-                .minByOrNull { it.parameterCount }
-                ?: throw NoSuchMethodException(
-                    "No compatible classic L2CAP BluetoothSocket constructor: " +
-                        BluetoothSocket::class.java.declaredConstructors.joinToString { it.toString() }
-                )
+            val typeFirst = arrayOf<Class<*>?>(
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                BluetoothDevice::class.java,
+                Int::class.javaPrimitiveType,
+                ParcelUuid::class.java,
+            )
 
-            val args = constructor.parameterTypes.mapIndexed { index, type ->
-                when (index) {
-                    0 -> BluetoothAdapter.getDefaultAdapter()
-                    1 -> device
-                    2 -> 3 // BluetoothSocket.TYPE_L2CAP (classic BR/EDR)
-                    3, 4 -> true // authenticated and encrypted
-                    5 -> 0x1001 // AirPods AAP PSM
-                    6 -> uuid
-                    else -> when (type) {
-                        Boolean::class.javaPrimitiveType -> false
-                        Int::class.javaPrimitiveType -> 0
-                        Long::class.javaPrimitiveType -> 0L
-                        String::class.java -> "HyperPods"
-                        android.content.AttributionSource::class.java -> context.attributionSource
-                        else -> null
+            fun find(prefix: Array<Class<*>?>, baseArgs: Array<Any?>): Pair<Constructor<*>, Array<Any?>>? {
+                val ctor = BluetoothSocket::class.java.declaredConstructors
+                    .filter { it.parameterTypes.size >= prefix.size }
+                    .filter { candidate ->
+                        prefix.indices.all { candidate.parameterTypes[it] == prefix[it] }
                     }
+                    .minByOrNull { it.parameterCount }
+                    ?: return null
+                return ctor to baseArgs
+            }
+
+            val (constructor, baseArgs) =
+                find(deviceFirst, arrayOf(device, 3, true, true, 0x1001, uuid))
+                    ?: find(adapterFirst, arrayOf(BluetoothAdapter.getDefaultAdapter(), device, 3, true,
+                        true, 0x1001, uuid))
+                    ?: find(typeFirst, arrayOf(3, true, true, device, 0x1001, uuid))
+                    ?: throw NoSuchMethodException(
+                        "No compatible classic L2CAP BluetoothSocket constructor: " +
+                            BluetoothSocket::class.java.declaredConstructors.joinToString { it.toString() }
+                    )
+
+            val args = Array<Any?>(constructor.parameterCount) { index ->
+                if (index < baseArgs.size) baseArgs[index]
+                else when (constructor.parameterTypes[index]) {
+                    Boolean::class.javaPrimitiveType -> false
+                    Int::class.javaPrimitiveType -> 0
+                    Long::class.javaPrimitiveType -> 0L
+                    String::class.java -> "HyperPods"
+                    android.content.AttributionSource::class.java -> context.attributionSource
+                    else -> null
                 }
-            }.toTypedArray()
+            }
             constructor.isAccessible = true
             Log.i(TAG, "using BluetoothSocket constructor: $constructor")
             return constructor.newInstance(*args) as BluetoothSocket
@@ -1617,11 +1698,28 @@ object L2CAPController {
         if (!batteryStateValid || currentPodsInfo == null) return false
         if (!earDetectionStateValid || !::currentEarDetectionParams.isInitialized) return true
         val wear = listOf(currentEarDetectionParams.left, currentEarDetectionParams.right)
-        // An out-of-case ear must have its own reading. A disconnected in-case peer
-        // and the case itself are not required for a valid single-ear session.
-        return AirPodsNotifications.BatteryNotification.getBattery().take(2).zip(wear).all { (battery, status) ->
-            isInCaseStatus(status) || (battery.isAvailable && battery.status != BatteryStatus.NEED_AGAIN)
+        // Only an earbud that is being worn must have a fresh battery reading.
+        // A spare bud sitting out of its case (or a disconnected in-case peer)
+        // may stay asleep and never report a battery level.
+        val batteries = AirPodsNotifications.BatteryNotification.getBattery().take(2)
+        return wear.zip(batteries).all { (status, battery) ->
+            status != EarDetectionStatus.IN_EAR || (battery.isAvailable && battery.status != BatteryStatus.NEED_AGAIN)
         }
+    }
+
+    private fun statusBlockers(): String {
+        val blockers = mutableListOf<String>()
+        if (!earDetectionStateValid || !::currentEarDetectionParams.isInitialized) blockers += "wear"
+        if (!batteryStateValid) blockers += "battery"
+        if (currentPodsInfo == null) blockers += "information"
+        if (earDetectionStateValid && ::currentEarDetectionParams.isInitialized &&
+            AirPodsNotifications.BatteryNotification.getBattery().take(2).zip(
+                listOf(currentEarDetectionParams.left, currentEarDetectionParams.right)
+            ).any { (battery, status) ->
+                status == EarDetectionStatus.IN_EAR && (!battery.isAvailable || battery.status == BatteryStatus.NEED_AGAIN)
+            }) blockers += "ear_battery"
+        if (blockers.isEmpty() && !initialStatusReady()) blockers += "mode_or_settings"
+        return blockers.joinToString(",").ifEmpty { "none" }
     }
 
     private fun requestHeadsetStatus(manager: AACPManager, fullRecovery: Boolean = false): Boolean =
@@ -1761,7 +1859,6 @@ object L2CAPController {
                 // Retry the missing protocol step on this socket. The reader is already active.
                 var missingRequiredReportsAtFullRetry = false
                 var packetsAtFullRetry = 0
-                var packetsAtLastRetry = 0
                 for ((index, waitMs) in listOf(1000L, 2000L, 4000L, 3000L, 5000L, 15000L).withIndex()) {
                     delay(waitMs)
                     if (index == 3) {
@@ -1787,10 +1884,11 @@ object L2CAPController {
                                 missingRequiredReportsAtFullRetry = !initialBatteryAndInfoReady()
                                 packetsAtFullRetry = manager.receivedPacketCount
                             }
-                            if (index == 5) packetsAtLastRetry = manager.receivedPacketCount
                             initialStatusRetries++
                             recordEvent("sync", "request")
-                            Log.i(TAG, "Initial headset status incomplete; retrying ${manager.initializationStage}")
+                            Log.i(TAG, "Initial headset status incomplete; retrying ${manager.initializationStage} " +
+                                "(missing ${statusBlockers()}; info=${currentPodsInfo?.modelNumber}; " +
+                                "retries=$initialStatusRetries)")
                             lastStatusFailure = if (requestHeadsetStatus(manager, fullRecovery = index >= 2)) "" else "write_failed"
                             sendDiagnostics()
                             false
@@ -1800,7 +1898,15 @@ object L2CAPController {
                 }
                 delay(3000)
                 ensureActive()
-                finishInitialStatus(manager, thisSession, packetsAtLastRetry)
+                // The last request normally wakes the buds and produces ear/battery reports.
+                // Give them time to arrive, then rebuild the control socket if core state is
+                // still incomplete instead of leaving the session connected but never ready.
+                val stillIncomplete = synchronized(this@L2CAPController) {
+                    ensureActive()
+                    sessionId == thisSession && aacpManager === manager && connectionState == "connected" &&
+                        !initialStatusReady()
+                }
+                if (stillIncomplete) finishInitialStatus(manager, thisSession, expectedPacketCount = null)
             }
             // Read handshake and feature acknowledgements immediately, without fixed sleeps.
             while (connectedSocket.isConnected) {
@@ -2118,14 +2224,14 @@ object L2CAPController {
             (!earDetection || isReadyToPlay()) && !pausedAudio && !phoneInCall() &&
             audioManager?.mode == AudioManager.MODE_NORMAL
 
-    private fun handleConversationMedia(status: Int, wasActive: Boolean) {
+    private fun handleConversationMedia(active: Boolean, wasActive: Boolean) {
         if (conversationRecoveryWear != null) {
-            conversationEndDuringRecovery = status !in 1..3
+            conversationEndDuringRecovery = !active
             finishConversationRecovery()
             return
         }
         if (conversationRouteId != null && !conversationRouteIsSelected()) resetConversationVolume()
-        if (status in 1..3) {
+        if (active) {
             if (!wasActive) {
                 conversationRestoreJob?.cancel()
                 conversationRestoreJob = null
@@ -2141,14 +2247,12 @@ object L2CAPController {
                     conversationMedia = ConversationMedia(context).also { it.start() }
                 }
             }
-            if (conversationMedia != null) scheduleConversationTimeout()
         } else {
             finishConversationMedia()
         }
     }
 
     private fun finishConversationMedia() {
-        conversationTimeout?.cancel()
         val media = conversationMedia
         if (media == null || !canResumeConversationMedia() ||
             (!media.awaitingPause && audioManager?.isMusicActive != true)) {
@@ -2176,26 +2280,12 @@ object L2CAPController {
         }
     }
 
-    private fun scheduleConversationTimeout() {
-        conversationTimeout?.cancel()
-        val generation = audioSessionId
-        conversationTimeout = CoroutineScope(Dispatchers.Default).launch {
-            delay(30000)
-            synchronized(this@L2CAPController) {
-                ensureActive()
-                if (audioSessionId == generation) resetConversationVolume()
-            }
-        }
-    }
-
     private fun resetConversationVolume() {
         // Interruptions release pause ownership without starting any player.
         conversationMedia?.finish(resume = false)
         conversationMedia = null
         conversationRecoveryWear = null
         conversationEndDuringRecovery = false
-        conversationTimeout?.cancel()
-        conversationTimeout = null
         conversationRestoreJob?.cancel()
         conversationRestoreJob = null
         runCatching { conversationVolume.reset(restore = conversationRouteIsSelected()) }
@@ -2203,7 +2293,7 @@ object L2CAPController {
         conversationRouteId = null
     }
 
-    private fun smoothlyRestoreConversationVolume() {
+    private fun startConversationFade() {
         if (conversationRestoreJob?.isActive == true) return
         val generation = sessionId
         conversationRestoreJob = CoroutineScope(Dispatchers.Default).launch {
@@ -2215,8 +2305,9 @@ object L2CAPController {
                     else if (!conversationRouteIsSelected()) {
                         resetConversationVolume()
                         false
-                    } else runCatching { conversationVolume.restoreStep() }
-                        .onFailure { Log.w(TAG, "Unable to restore conversation volume") }.getOrDefault(false)
+                    } else runCatching { conversationVolume.step() }
+                        .onFailure { Log.w(TAG, "Unable to adjust conversation volume") }.getOrDefault(false)
+                        .also { if (!it && !conversationVolume.hasOwnership) conversationRouteId = null }
                 }
                 if (!more) return@launch
             }

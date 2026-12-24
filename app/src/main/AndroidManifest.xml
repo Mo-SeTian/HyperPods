@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <queries>
         <package android:name="com.android.bluetooth" />
         <package android:name="com.xiaomi.bluetooth" />
@@ -42,6 +43,12 @@
         </activity-alias>
         <!-- Only the verified Bluetooth UID may store a fixed-field failure report. -->
         <receiver android:name="moe.chenxy.hyperpods.utils.DiagnosticsHistory" android:exported="true" />
+        <!-- Only the verified Bluetooth UID may request answer/decline for a ringing call. -->
+        <receiver android:name="moe.chenxy.hyperpods.utils.HeadGestureCallReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="${applicationId}.action.call_gesture" />
+            </intent-filter>
+        </receiver>
         <!-- The provider verifies the Bluetooth UID and returns only fixed app-policy fields. -->
         <provider android:name="moe.chenxy.hyperpods.utils.AppPreferencesProvider"
             android:authorities="${applicationId}.preferences"

@@ -3,7 +3,8 @@
     <string name="head_gestures_summary">佩戴耳机来电时，点头接听、摇头拒接。仅响铃期间工作，不控制 Siri 或第三方应用通话。</string>
     <string name="head_gestures_disabled">已关闭</string>
     <string name="head_gestures_unsupported">当前型号不支持头部手势</string>
-    <string name="head_gestures_unavailable">暂不可用：蓝牙进程缺少通话控制权限或服务</string>
+    <string name="head_gestures_unavailable">暂不可用：请授予 HyperPods 通话权限并确认电话服务可用</string>
+    <string name="head_gestures_permission_denied">未授予通话权限，无法使用头部手势</string>
     <string name="head_gestures_waiting">等待电话来电</string>
     <string name="head_gestures_not_worn">请佩戴耳机后使用头部手势</string>
     <string name="head_gestures_tracking">正在识别点头或摇头</string>
