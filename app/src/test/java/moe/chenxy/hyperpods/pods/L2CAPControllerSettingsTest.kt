@@ -1404,6 +1404,26 @@ class L2CAPControllerSettingsTest {
         assertEquals("", field("lastStatusFailure").get(controller))
     }
 
+    @Test fun missingBatteryOfOutOfEarPeerDoesNotBlockSingleEarInitialization() {
+        field("mContext").set(controller, null)
+        field("socket").set(controller, socket)
+        manager.receivePacket(byteArrayOf(4, 0, 4, 0, 4, 0, 1, 4, 1, 80, 2, 0))
+        manager.receivePacket(byteArrayOf(4, 0, 4, 0, 6, 0, 0, 1))
+        receiveRemainingSettings()
+        manager.receivePacket(byteArrayOf(4, 0, 4, 0, 0x2b, 0))
+        assertTrue("A resting second bud may stay asleep and report no battery", initialReady())
+        assertTrue(statusSyncComplete())
+        finishInitialStatus()
+        verify(socket, never()).close()
+        assertEquals("", field("lastStatusFailure").get(controller))
+    }
+
+    @Test fun caseOnlyBatteryReportCountsAsValidBatteryState() {
+        manager.receivePacket(byteArrayOf(4, 0, 4, 0, 4, 0, 1, 8, 1, 75, 2, 0))
+        assertTrue(field("batteryStateValid").getBoolean(controller))
+        assertEquals(75, controller.currentBatteryParams.case!!.battery)
+    }
+
     @Test fun obsoleteTimeoutCannotCloseANewerSession() {
         field("socket").set(controller, socket)
         finishInitialStatus(field("sessionId").getLong(controller) - 1)

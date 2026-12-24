@@ -1047,11 +1047,13 @@ object L2CAPController {
                 }"
             )
         }
+        Log.d(TAG, "battery left=${left.battery}/${left.rawStatus} right=${right.battery}/${right.rawStatus} case=${case.battery}/${case.rawStatus}")
 
         val shouldShowToast = !mShowedConnectedToast || (lastCaseConnected != case.isConnected && !lastCaseConnected)
         val batteryParams = batteryWithWear(BatteryParams(left, right, case))
         currentBatteryParams = batteryParams
-        batteryStateValid = left.isConnected || right.isConnected
+        // Both buds can stay in a closed case with only a case record.
+        batteryStateValid = left.isConnected || right.isConnected || case.isConnected
 
         // allow show toast again when case status from disconnected to active, it means pods put in the case again
         // The transient animation must never block the persistent settings entry
@@ -1311,6 +1313,7 @@ object L2CAPController {
         override fun onDeviceInformationReceived(deviceInformation: AACPManager.Companion.AirPodsInformation) {
             val previousModelNumber = currentPodsInfo?.modelNumber
             currentPodsInfo = deviceInformation
+            Log.i(TAG, "Device information: model=${deviceInformation.modelNumber} firmware=${deviceInformation.version3}")
             val model = AirPodsModels.getModelByModelNumber(deviceInformation.modelNumber)
             if (Capability.STEM_CONFIG in model?.capabilities.orEmpty()) aacpManager?.restoreNativeStemControls()
             updateHeadGestures()
@@ -1695,11 +1698,28 @@ object L2CAPController {
         if (!batteryStateValid || currentPodsInfo == null) return false
         if (!earDetectionStateValid || !::currentEarDetectionParams.isInitialized) return true
         val wear = listOf(currentEarDetectionParams.left, currentEarDetectionParams.right)
-        // An out-of-case ear must have its own reading. A disconnected in-case peer
-        // and the case itself are not required for a valid single-ear session.
-        return AirPodsNotifications.BatteryNotification.getBattery().take(2).zip(wear).all { (battery, status) ->
-            isInCaseStatus(status) || (battery.isAvailable && battery.status != BatteryStatus.NEED_AGAIN)
+        // Only an earbud that is being worn must have a fresh battery reading.
+        // A spare bud sitting out of its case (or a disconnected in-case peer)
+        // may stay asleep and never report a battery level.
+        val batteries = AirPodsNotifications.BatteryNotification.getBattery().take(2)
+        return wear.zip(batteries).all { (status, battery) ->
+            status != EarDetectionStatus.IN_EAR || (battery.isAvailable && battery.status != BatteryStatus.NEED_AGAIN)
         }
+    }
+
+    private fun statusBlockers(): String {
+        val blockers = mutableListOf<String>()
+        if (!earDetectionStateValid || !::currentEarDetectionParams.isInitialized) blockers += "wear"
+        if (!batteryStateValid) blockers += "battery"
+        if (currentPodsInfo == null) blockers += "information"
+        if (earDetectionStateValid && ::currentEarDetectionParams.isInitialized &&
+            AirPodsNotifications.BatteryNotification.getBattery().take(2).zip(
+                listOf(currentEarDetectionParams.left, currentEarDetectionParams.right)
+            ).any { (battery, status) ->
+                status == EarDetectionStatus.IN_EAR && (!battery.isAvailable || battery.status == BatteryStatus.NEED_AGAIN)
+            }) blockers += "ear_battery"
+        if (blockers.isEmpty() && !initialStatusReady()) blockers += "mode_or_settings"
+        return blockers.joinToString(",").ifEmpty { "none" }
     }
 
     private fun requestHeadsetStatus(manager: AACPManager, fullRecovery: Boolean = false): Boolean =
@@ -1839,7 +1859,6 @@ object L2CAPController {
                 // Retry the missing protocol step on this socket. The reader is already active.
                 var missingRequiredReportsAtFullRetry = false
                 var packetsAtFullRetry = 0
-                var packetsAtLastRetry = 0
                 for ((index, waitMs) in listOf(1000L, 2000L, 4000L, 3000L, 5000L, 15000L).withIndex()) {
                     delay(waitMs)
                     if (index == 3) {
@@ -1865,10 +1884,11 @@ object L2CAPController {
                                 missingRequiredReportsAtFullRetry = !initialBatteryAndInfoReady()
                                 packetsAtFullRetry = manager.receivedPacketCount
                             }
-                            if (index == 5) packetsAtLastRetry = manager.receivedPacketCount
                             initialStatusRetries++
                             recordEvent("sync", "request")
-                            Log.i(TAG, "Initial headset status incomplete; retrying ${manager.initializationStage}")
+                            Log.i(TAG, "Initial headset status incomplete; retrying ${manager.initializationStage} " +
+                                "(missing ${statusBlockers()}; info=${currentPodsInfo?.modelNumber}; " +
+                                "retries=$initialStatusRetries)")
                             lastStatusFailure = if (requestHeadsetStatus(manager, fullRecovery = index >= 2)) "" else "write_failed"
                             sendDiagnostics()
                             false
@@ -1878,7 +1898,15 @@ object L2CAPController {
                 }
                 delay(3000)
                 ensureActive()
-                finishInitialStatus(manager, thisSession, packetsAtLastRetry)
+                // The last request normally wakes the buds and produces ear/battery reports.
+                // Give them time to arrive, then rebuild the control socket if core state is
+                // still incomplete instead of leaving the session connected but never ready.
+                val stillIncomplete = synchronized(this@L2CAPController) {
+                    ensureActive()
+                    sessionId == thisSession && aacpManager === manager && connectionState == "connected" &&
+                        !initialStatusReady()
+                }
+                if (stillIncomplete) finishInitialStatus(manager, thisSession, expectedPacketCount = null)
             }
             // Read handshake and feature acknowledgements immediately, without fixed sleeps.
             while (connectedSocket.isConnected) {
