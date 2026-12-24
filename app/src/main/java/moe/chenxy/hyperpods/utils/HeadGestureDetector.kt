@@ -76,7 +76,7 @@ class HeadGestureDetector {
             val amplitude = recent.map { abs(it.value) }.average()
             val axisAmplitude = values.takeLast(required * 2).map { abs(it) }.average()
             val otherAmplitude = other.values.takeLast(required * 2).map { abs(it) }.average()
-            if (otherAmplitude.isFinite() && axisAmplitude <= otherAmplitude * 1.2) return 0.0
+            if (otherAmplitude.isFinite() && axisAmplitude <= otherAmplitude) return 0.0
             val amplitudeFactor = min(1.0, amplitude / 600)
             val rhythm = max(0.0, 1 - min(1.0, intervals.map {
                 val difference = it / average - 1

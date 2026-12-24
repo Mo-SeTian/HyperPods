@@ -88,6 +88,13 @@ fun ConnectionDiagnostics(snapshot: Bundle?, showLogs: Boolean = false, onOpenLo
         }),
         stringResource(R.string.diagnostics_connection) to stringResource(connection),
         stringResource(R.string.head_gestures_title) to stringResource(headGestureStatus(snapshot?.getString("head_gestures"))),
+        stringResource(R.string.diagnostics_firmware) to snapshot?.getString("firmware").orEmpty().ifEmpty { missingTime },
+        stringResource(R.string.diagnostics_ownership) to stringResource(when (snapshot?.getInt("owns_connection", -1)) {
+            1 -> R.string.diagnostics_owned
+            0 -> R.string.diagnostics_not_owned
+            else -> R.string.diagnostics_never
+        }),
+        stringResource(R.string.diagnostics_head_packets) to (snapshot?.getInt("head_packets") ?: 0).toString(),
         stringResource(R.string.diagnostics_stage) to stringResource(stage),
         stringResource(R.string.diagnostics_packets) to received.toString(),
         stringResource(R.string.diagnostics_retries) to (snapshot?.getInt("retries") ?: 0).toString(),

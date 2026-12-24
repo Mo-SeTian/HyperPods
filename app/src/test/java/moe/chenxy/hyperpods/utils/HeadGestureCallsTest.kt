@@ -244,6 +244,14 @@ class HeadGestureCallsTest {
         assertTrue(callsMade.isEmpty())
     }
 
+    @Test fun aggregateRingingStillWorksWhenSubscriptionListIsUnavailable() {
+        `when`(subscriptions.activeSubscriptionInfoList).thenReturn(null)
+        update()
+        motion()
+        assertEquals(listOf(true), callsMade)
+        assertEquals("answer_sent", calls.state)
+    }
+
     @Test fun missingPoseDataStopsTrackingAndDoesNotKeepRetryingTheSameCall() {
         val expired = CountDownLatch(1)
         calls = HeadGestureCalls(context, lock, dispatchCall = { callsMade.add(it); true }) {

@@ -7,7 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.SystemClock
+import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.telephony.SubscriptionManager
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +52,7 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
     private var supported = false
     private var worn = false
     private var registered = false
+    private var callStateCallback: TelephonyCallback? = null
     private var tracking = false
     private var handled = false
     private var receivedPose = false
@@ -80,9 +83,17 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
         if (phone.callState != TelephonyManager.CALL_STATE_RINGING) return@runCatching false
         // Aggregate state alone also includes some VoIP calls. Require an actual
         // ringing cellular subscription, checking both SIMs rather than the default.
-        // Read only transient subscription IDs, never numbers, names or identifiers.
-        context.getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList.orEmpty().any {
-            phone.createForSubscriptionId(it.subscriptionId).callStateForSubscription == TelephonyManager.CALL_STATE_RINGING
+        // Some ROMs return no subscription list to the Bluetooth process; keep the
+        // aggregate ringing state in that case instead of dropping real calls.
+        val subscriptions = runCatching {
+            context.getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList
+        }.getOrNull()
+        if (subscriptions.isNullOrEmpty()) return@runCatching true
+        subscriptions.any { subscription ->
+            runCatching {
+                phone.createForSubscriptionId(subscription.subscriptionId).callStateForSubscription ==
+                    TelephonyManager.CALL_STATE_RINGING
+            }.getOrDefault(false)
         }
     }.getOrDefault(false)
 
@@ -120,6 +131,18 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
             } catch (_: Exception) {
                 state("unavailable")
                 return
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 31 && callStateCallback == null) {
+            runCatching {
+                val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) = synchronized(lock) {
+                        if (registered) refresh()
+                    }
+                }
+                context.getSystemService(TelephonyManager::class.java)
+                    ?.registerTelephonyCallback(context.mainExecutor, callback)
+                callStateCallback = callback
             }
         }
         refresh()
@@ -205,6 +228,12 @@ class HeadGestureCalls(private val context: Context, private val lock: Any, shar
         stop()
         if (registered) runCatching { context.unregisterReceiver(receiver) }
         registered = false
+        callStateCallback?.let { callback ->
+            runCatching {
+                context.getSystemService(TelephonyManager::class.java)?.unregisterTelephonyCallback(callback)
+            }
+        }
+        callStateCallback = null
         manager = null
         handled = false
     }

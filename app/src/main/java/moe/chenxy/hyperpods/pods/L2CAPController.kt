@@ -162,13 +162,53 @@ object L2CAPController {
     private var lowBatterySettings = LowBatterySettings()
     private var headGestures = false
     private var headGestureCalls: HeadGestureCalls? = null
+    private var headTrackingStandard = false
+    private var headTrackingGotData = false
+    private var headTrackingPackets = 0
+    private var headTrackingFallbackJob: Job? = null
     private val headTrackingStream = HeadTrackingStream { start ->
         val manager = aacpManager
-        val sent = manager?.sendDataPacket(if (start) manager.createAlternateStartHeadTrackingPacket()
-            else manager.createAlternateStopHeadTrackingPacket()) == true
+        if (start) {
+            headTrackingStandard = false
+            headTrackingGotData = false
+        }
+        val sent = if (manager == null) false else if (start) {
+            if (!manager.owns && manager.getControlCommandStatus(
+                    AACPManager.Companion.ControlCommandIdentifiers.OWNS_CONNECTION) != null) {
+                Log.i(TAG, "Requesting AACP ownership for head tracking")
+                manager.sendControlCommand(
+                    AACPManager.Companion.ControlCommandIdentifiers.OWNS_CONNECTION.value, 1)
+            }
+            manager.sendDataPacket(manager.createAlternateStartHeadTrackingPacket())
+        } else {
+            val standard = headTrackingStandard
+            headTrackingStandard = false
+            manager.sendDataPacket(if (standard) manager.createStopHeadTrackingPacket()
+            else manager.createAlternateStopHeadTrackingPacket())
+        }
         if (!sent) Log.w(TAG, "Head-tracking stream command was not sent")
         if (!sent && !start) recoverHeadTrackingStop()
+        if (start && sent && manager != null) scheduleHeadTrackingFallback(manager)
+        if (!start) {
+            headTrackingFallbackJob?.cancel()
+            headTrackingFallbackJob = null
+        }
         sent
+    }
+
+    private fun scheduleHeadTrackingFallback(manager: AACPManager) {
+        headTrackingFallbackJob?.cancel()
+        headTrackingFallbackJob = CoroutineScope(Dispatchers.Default).launch {
+            delay(1600)
+            synchronized(this@L2CAPController) {
+                ensureActive()
+                if (aacpManager === manager && headTrackingStream.active && !headTrackingGotData) {
+                    Log.i(TAG, "No head-tracking data after alternate start; trying standard start packet")
+                    headTrackingStandard = true
+                    manager.sendDataPacket(manager.createStartHeadTrackingPacket())
+                }
+            }
+        }
     }
     private var headStopRetryJob: Job? = null
     private var headPreviewWatchdog: Job? = null
@@ -227,6 +267,11 @@ object L2CAPController {
         headPreview.tick(SystemClock.elapsedRealtime())
         headStopRetryJob?.cancel()
         headStopRetryJob = null
+        headTrackingFallbackJob?.cancel()
+        headTrackingFallbackJob = null
+        headTrackingStandard = false
+        headTrackingGotData = false
+        headTrackingPackets = 0
         headPreviewWatchdog?.cancel()
         headPreviewWatchdog = null
     }
@@ -559,6 +604,15 @@ object L2CAPController {
         putString("setting_key", lastSettingKey)
         putString("setting_status", lastSettingStatus)
         putString("head_gestures", headGestureCalls?.state ?: if (headGestures) "disconnected" else "disabled")
+        putString("firmware", currentPodsInfo?.version3.orEmpty())
+        putInt("owns_connection", when {
+            aacpManager == null -> -1
+            aacpManager?.getControlCommandStatus(
+                AACPManager.Companion.ControlCommandIdentifiers.OWNS_CONNECTION) == null -> -1
+            aacpManager?.owns == true -> 1
+            else -> 0
+        })
+        putInt("head_packets", headTrackingPackets)
     }
 
     private fun sendDiagnostics(force: Boolean = false) {
@@ -1282,6 +1336,10 @@ object L2CAPController {
         }
 
         override fun onHeadTrackingReceived(headTracking: ByteArray) {
+            headTrackingGotData = true
+            headTrackingPackets++
+            headTrackingFallbackJob?.cancel()
+            headTrackingFallbackJob = null
             headGestureCalls?.onPacket(headTracking)
             headPreview.onPacket(headTracking, SystemClock.elapsedRealtime())
         }

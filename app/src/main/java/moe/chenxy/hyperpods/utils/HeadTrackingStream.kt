@@ -8,6 +8,8 @@ class HeadTrackingStream(private val send: (start: Boolean) -> Boolean) {
     private var interrupted: (() -> Unit)? = null
     var stopPending = false
         private set
+    val active: Boolean
+        get() = owner != null
 
     fun acquire(request: Owner, onInterrupted: () -> Unit = {}): Boolean {
         if (stopPending && !retryStop()) return false

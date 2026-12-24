@@ -56,6 +56,11 @@
     <string name="diagnostics_connecting">Connecting</string>
     <string name="diagnostics_failed">Connection failed</string>
     <string name="diagnostics_packets">Protocol packets received</string>
+    <string name="diagnostics_firmware">Headset firmware</string>
+    <string name="diagnostics_ownership">AACP connection owner</string>
+    <string name="diagnostics_owned">This phone</string>
+    <string name="diagnostics_not_owned">Another device</string>
+    <string name="diagnostics_head_packets">Head-tracking packets</string>
     <string name="diagnostics_last_packet">Last protocol packet</string>
     <string name="diagnostics_settings_time">Last headset settings report</string>
     <string name="diagnostics_missing_settings">Settings still awaiting a report</string>
